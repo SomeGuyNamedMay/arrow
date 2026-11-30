@@ -113,10 +113,6 @@ impl TreeMenu {
         self.request_expand_if_needed();
     }
 
-    pub fn close(&mut self) {
-        self.open = false;
-    }
-
     /// Add nodes, usually a branch's children in answer to an expand request.
     /// `parent` is marked complete. Nodes whose value is already present are
     /// ignored.

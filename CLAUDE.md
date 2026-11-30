@@ -47,10 +47,13 @@ src/
   plugins/buffers.rs     multiple buffers on Core (open/switch/close/list)
   plugins/snapshots.rs   undo snapshots on Core (rope clones, by id)
   plugins/compile_cache.rs  compiled plugins saved between runs
+  plugins/panels.rs      panels plugins open (`panels` interface), focus,
+                         UiEvent
   plugins/processes.rs   programs plugins run (`process` interface),
                          `Programs` permissions, `plugins.toml`
   syntax/                tree-sitter: config.rs (languages.toml, theme),
                          highlight.rs (colours for visible text), mod.rs (parsing)
+  components/panel.rs    drawing a panel: flat widget list → tree → iced
   components/            widgets: text_editor/ (Editor storage + view),
                          menu.rs, tree_menu.rs, keys.rs (Kakoune key notation)
 plugins/
@@ -58,6 +61,7 @@ plugins/
   text-tools/            sort-lines, duplicate-line, count-words, event hooks
   files/                 ranger-style file manager, buffer list and switching
   git/                   `git status` menu: the example user of the process API
+  markdown/              live Markdown preview: the example user of panels
 tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
 ```
 
@@ -93,8 +97,8 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
   disabled for the rest of the run.
 - **During a plugin call, `Core` is moved into that plugin's store**
   (`PluginHost::call`). Plugins can't call each other directly: `run-command`
-  and menu requests are queued, and `Session::follow_up` runs them after the
-  call returns (capped at `MAX_FOLLOW_UPS`).
+  is queued, and `Session::follow_up` runs it after the call returns (capped
+  at `MAX_FOLLOW_UPS`).
 - **Buffers:** `Core::editor` is the current buffer, and the others live in
   `Core::hidden`. The editor API always works on the current buffer. The mode
   is shared by all buffers. Ids are never reused. Each buffer has its own core
@@ -163,6 +167,55 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
   - **User plugins** (`<config>/plugins/*.wasm`) never read files, and run only
     what `<config>/plugins.toml` lists for them. A bare name there allows only
     that bare name, resolved on the PATH; a path allows only that exact path.
+- **Panels** (`src/plugins/panels.rs`, drawn by `src/components/panel.rs`):
+  - **Where state lives:** panels are on `Core::panels`, because plugins
+    change them during calls. Only the owner can change or close one; a
+    disabled plugin's panels close. There are at most 8 per plugin and 10,000
+    widgets per panel.
+  - **Content** (`panels::Content`) is widgets, a buffer, or a host-run `Menu`
+    or `TreeMenu`.
+  - **Menus are panels.** `open-menu` and `open-tree-menu` fill the menu slot
+    (`Panels::open_slot`): one bottom panel, reused, so a new menu replaces
+    the last, and focused. The menu itself still filters, moves and draws in
+    the host, with no plugin call per key: `Panels::menu_key` hands it keys
+    and removes the panel when it closes.
+  - **Tree menus:** `Session::expand_trees` serves their requests for a
+    branch's children, and `add-tree-nodes` fills the caller's tree panels.
+  - **No separate menu path:** there's no menu field on the session, and no
+    menu code in `App`, `Frame` or `handle_key`. Tests reach menus through
+    `Panels::menu()` / `tree()`.
+  - **Drawing:** `App::view` lays them out in `with_panels`: bottom panels
+    under the editor, then left and right beside that, with sizes as
+    `FillPortion` percentages. The `Frame` snapshot clones the panels and the
+    text of any buffer they show.
+  - **Every area is clipped** (`.clip(true)`), the editor's text and status
+    bar included, and dividers separate the editor from each panel. Editor
+    lines don't wrap, so without clipping a long line is drawn over the panel
+    beside it. Keep the clipping when changing the layout.
+  - **Widget trees:** a widget's parent must be a column or row earlier in the
+    list. Otherwise it's drawn at the top level, which also rules out cycles.
+    Text inside a row shrinks to fit; elsewhere it fills the width.
+  - **UI events:** iced widgets need messages they can clone, and `Message`
+    can't be cloned, so panels produce `UiEvent`s that `App` maps into
+    `Message::Ui`. These are batched with program output in `App::outputs` as
+    `External`, and `Session::deliver` sends them to the owner. For `Closed`,
+    the panel is removed before the owner hears.
+  - **Typed text** is kept in `App::typed`, tagged with the panel revision it
+    was typed against. New content from the plugin (a new revision) puts the
+    plugin's value back.
+  - **Clicks:** `with_panels` wraps each panel, and the editor, in a
+    `mouse_area`, so a click gives that area the keys. It reports
+    `Layout::Focus`, which becomes `Message::Focus` and then
+    `External::Focus`, handled by `Session::deliver` itself; no plugin hears
+    of it. The layout has its own cloneable `Layout` message type for the
+    same reason panels have `UiEvent`.
+  - **Keys:** `Session::handle_key` sends keys to the focused panel. `Ctrl-w`
+    (`panel-focus`) always cycles; then the panel's mode gets the key; then
+    the host's keys apply (scroll, `q`, `Esc`). Scrolling is queued in
+    `Panels::take_scrolls`, and `App` turns it into iced `scroll_by`/`snap_to`
+    tasks on `panel::scroll_id`.
+  - **Panel sizes are a `u8` percentage, not a float:** the core plugin
+    derives `Eq` on every WIT type, and floats can't be `Eq`.
 - **Programs plugins run** (`src/plugins/processes.rs`):
   - **Threads:** each program has stdout and stderr reader threads, a
     supervisor that sends `Exited` after both readers finish, and a stdin

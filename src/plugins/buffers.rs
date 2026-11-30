@@ -5,8 +5,10 @@
 //! [`Core::hidden`] until a switch swaps one in. The mode belongs to the editor
 //! rather than a buffer, so it carries over when the buffer changes.
 
+use ropey::Rope;
+
 use super::Core;
-use crate::components::text_editor::TextEditor;
+use crate::components::text_editor::{Selection, TextEditor};
 
 /// Identifies a buffer for as long as it is open. The first buffer is 0.
 pub type BufferId = u32;
@@ -44,6 +46,46 @@ impl Core {
         self.hidden.push(Buffer { id, editor });
         self.switch_buffer(id);
         id
+    }
+
+    /// Open a buffer without making it current: one for a plugin to fill, e.g.
+    /// to show in a panel. Returns its id.
+    pub fn create_buffer(&mut self, name: &str, text: &str) -> BufferId {
+        self.last_buffer_id += 1;
+        let id = self.last_buffer_id;
+        let mut editor = TextEditor::new(text);
+        editor.editor_mut().set_name(name.to_string());
+        self.hidden.push(Buffer { id, editor });
+        id
+    }
+
+    /// Replace all of a buffer's text, current or not, with its dots back at
+    /// the start. Returns false if there is no such buffer.
+    pub fn set_buffer_text(&mut self, id: BufferId, text: &str) -> bool {
+        let Some(editor) = self.buffer_mut(id) else {
+            return false;
+        };
+        let editor = editor.editor_mut();
+        let len = editor.len();
+        editor.replace(0, len, text);
+        editor.set_dots(&[Selection::point(0)]);
+        true
+    }
+
+    /// A buffer's text, current or not. Cloning it is cheap.
+    pub fn buffer_text(&self, id: BufferId) -> Option<&Rope> {
+        if id == self.buffer_id {
+            return Some(self.editor.editor().rope());
+        }
+        let buffer = self.hidden.iter().find(|b| b.id == id)?;
+        Some(buffer.editor.editor().rope())
+    }
+
+    fn buffer_mut(&mut self, id: BufferId) -> Option<&mut TextEditor> {
+        if id == self.buffer_id {
+            return Some(&mut self.editor);
+        }
+        self.hidden.iter_mut().find(|b| b.id == id).map(|b| &mut b.editor)
     }
 
     /// Make the buffer with this id current. Returns false if there is none.
@@ -160,6 +202,18 @@ mod tests {
         assert_eq!(core.editor.editor().slice(0, 7), "scratch");
         assert!(!core.switch_buffer(9));
         assert_eq!(core.buffer_id, 0);
+    }
+
+    #[test]
+    fn plugins_can_fill_buffers_that_arent_current() {
+        let mut core = Core::default();
+        let goals = core.create_buffer("*goals*", "");
+        assert_eq!(core.buffer_id, 0, "creating a buffer doesn't switch to it");
+        assert!(core.set_buffer_text(goals, "1 goal\n"));
+        assert_eq!(core.buffer_text(goals).unwrap().to_string(), "1 goal\n");
+        assert!(core.set_buffer_text(0, "current\n"), "the current one too");
+        assert_eq!(core.editor.editor().slice(0, 7), "current");
+        assert!(!core.set_buffer_text(99, "x"));
     }
 
     #[test]

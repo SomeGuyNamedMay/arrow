@@ -541,6 +541,7 @@ const NORMAL_BINDINGS: &[(&str, &str)] = &[
     ("<c-s>", "write"),
     ("<c-t>", "terminal"),
     ("<a-t>", "terminal-toggle"),
+    ("<c-w>", "panel-focus"),
 ];
 
 const INSERT_BINDINGS: &[(&str, &str)] = &[
@@ -558,6 +559,7 @@ const INSERT_BINDINGS: &[(&str, &str)] = &[
     ("<c-s>", "write"),
     ("<c-t>", "terminal"),
     ("<a-t>", "terminal-toggle"),
+    ("<c-w>", "panel-focus"),
 ];
 
 const INDENT: &str = "    ";

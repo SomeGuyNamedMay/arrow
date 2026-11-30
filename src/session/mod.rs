@@ -8,14 +8,15 @@
 
 use ropey::Rope;
 
-use crate::components::keys::{KeyChord, KeyPress};
-use crate::components::menu::{self, Menu};
+use crate::components::keys::{EditorKey, KeyChord, KeyPress};
 use crate::components::text_editor::{Selection, TextEditor};
-use crate::components::tree_menu::{self, TreeMenu};
 use crate::config::{user_cache_dir, user_config_dir};
 use iced::futures::channel::mpsc::UnboundedReceiver;
 
-use crate::plugins::{Core, Event, EventKind, Lookup, PluginHost, ProcessEvent};
+use crate::plugins::{
+    Core, Event, EventKind, External, Lookup, MenuKey, PanelId, PluginHost, ProcessEvent, Scroll, UiAction,
+    UiEvent,
+};
 use crate::syntax::{Languages, Syntax};
 
 #[cfg(test)]
@@ -26,6 +27,7 @@ mod write;
 /// outside the plugins' sandbox.
 const APP_COMMANDS: &[(&str, &str)] = &[
     ("quit", "Close Arrow"),
+    ("panel-focus", "Move the keys to the next panel, or back to the editor"),
     ("write", "Save the buffer to its file (or to the path given)"),
     ("terminal", "Show the terminal and type into it"),
     ("terminal-toggle", "Show or hide the terminal"),
@@ -49,12 +51,6 @@ pub struct Session {
     /// The editor and the registry, lent to plugins during their calls.
     pub(crate) core: Core,
     plugins: PluginHost,
-    /// The menu plugins open (the command menu, and anything else that picks
-    /// from a list).
-    pub(crate) menu: Menu,
-    /// The tree menu plugins open (like the file manager). It takes the same
-    /// space as `menu`; only one of the two is open at a time.
-    pub(crate) tree: TreeMenu,
     /// Keys typed so far in an unfinished key sequence.
     pending_keys: Vec<KeyPress>,
     /// A command waiting for a typed character (like `r`).
@@ -108,8 +104,6 @@ impl Session {
         let mut session = Self {
             core,
             plugins,
-            menu: Menu::new(),
-            tree: TreeMenu::new(),
             pending_keys: Vec::new(),
             awaiting_char: None,
             quit: false,
@@ -119,7 +113,7 @@ impl Session {
         };
         session.core.events.push_back(Event::Startup);
         session.follow_up().await;
-        session.sync_menus().await;
+        session.expand_trees().await;
         session.update_syntax();
         // Edits plugins made while starting up (like core adding the final
         // newline) don't count as unsaved changes.
@@ -130,31 +124,45 @@ impl Session {
         session
     }
 
-    /// Hand programs' output and exits to the plugins that started them, then
-    /// run whatever that caused, as after a key press.
+    /// Hand programs' output and exits, and what the user did in panels, to
+    /// the plugins they belong to, then run whatever that caused, as after a
+    /// key press.
     ///
-    /// Unlike other events, these go only to the program's owner, and edits
-    /// made while handling them do cause events: output arrives on its own,
-    /// like a key press, rather than as a reaction to something.
-    pub async fn deliver(&mut self, events: Vec<ProcessEvent>) {
+    /// Unlike other events, these go only to their owner, and edits made while
+    /// handling them do cause events: they arrive on their own, like a key
+    /// press, rather than as a reaction to something.
+    pub async fn deliver(&mut self, events: Vec<External>) {
         for event in events {
-            let id = event.id();
-            // A program whose plugin was disabled has no owner any more.
-            let Some(owner) = self.core.processes.owner(id) else {
+            // Clicks that move the keys are the host's alone.
+            if let External::Focus(panel) = event {
+                self.core.panels.set_focus(panel);
+                continue;
+            }
+            // A program or panel whose plugin was disabled has no owner.
+            let (Some(owner), Some(plugin_event)) = (event.owner(&self.core), event.to_event()) else {
                 continue;
             };
+            // A closed panel is gone by the time its owner hears of it.
+            if let External::Ui(UiEvent {
+                panel,
+                action: UiAction::Closed,
+                ..
+            }) = &event
+            {
+                self.core.panels.remove(*panel);
+            }
             let before = self.observe();
-            let result = self.plugins.send_event(owner, &mut self.core, &event.to_event()).await;
+            let result = self.plugins.send_event(owner, &mut self.core, &plugin_event).await;
             if let Err(error) = result {
                 self.report(error);
             }
             self.emit_changes(before);
-            if let ProcessEvent::Exited { .. } = event {
-                self.core.processes.remove(id);
+            if let External::Process(exited @ ProcessEvent::Exited { .. }) = &event {
+                self.core.processes.remove(exited.id());
             }
         }
         self.follow_up().await;
-        self.sync_menus().await;
+        self.expand_trees().await;
         self.update_syntax();
     }
 
@@ -179,7 +187,7 @@ impl Session {
         self.handle_key(press).await;
         self.emit_changes(before);
         self.follow_up().await;
-        self.sync_menus().await;
+        self.expand_trees().await;
         self.update_syntax();
     }
 
@@ -194,23 +202,13 @@ impl Session {
         }
     }
 
-    /// Bring the menus up to date with what plugins asked for: open a requested
-    /// menu or tree menu, add tree nodes, and ask plugins for the children of
-    /// tree branches the tree menu needs, repeating until nothing is pending.
-    async fn sync_menus(&mut self) {
+    /// Fill in tree menus: ask plugins for the children of branches a tree
+    /// menu needs (it asks when a branch is first highlighted or entered),
+    /// repeating until none is waiting. Answers arrive through
+    /// `add-tree-nodes` during the plugin's call.
+    async fn expand_trees(&mut self) {
         for _ in 0..MAX_FOLLOW_UPS {
-            if let Some(spec) = self.core.menu_request.take() {
-                self.tree.close();
-                self.menu.open(spec);
-            }
-            if let Some(spec) = self.core.tree_request.take() {
-                self.menu = Menu::new();
-                self.tree.open(spec);
-            }
-            for (parent, nodes) in std::mem::take(&mut self.core.tree_additions) {
-                self.tree.add_nodes(parent, nodes);
-            }
-            let Some((command, value)) = self.tree.take_expand_request() else {
+            let Some((command, value)) = self.core.panels.take_expand_request() else {
                 break;
             };
             let before = self.observe();
@@ -222,12 +220,9 @@ impl Session {
 
     /// Turn a key press into a command, and run it.
     async fn handle_key(&mut self, press: KeyPress) {
-        // An open menu or tree menu gets every key. Choosing an entry runs the
-        // command its plugin named, with the entry's value.
-        if self.menu.is_open() || self.tree.is_open() {
-            if let Some((command, value)) = self.menu_key(press) {
-                self.run_command(&command, Some(value)).await;
-            }
+        // A panel with the keys gets them: a menu, or a plugin's own panel.
+        if let Some((panel, mode)) = self.core.panels.focused().map(|p| (p.id, p.spec.mode.clone())) {
+            self.panel_key(panel, mode, press).await;
             return;
         }
 
@@ -242,56 +237,95 @@ impl Session {
             return;
         }
 
-        if let Some((command, arg)) = self.keymap_command(press) {
+        let mode = self.core.editor.editor().mode().to_string();
+        if let Keymap::Run(command, arg) = self.keymap_command(press, &mode) {
             self.run_command(&command, arg).await;
         }
     }
 
-    /// Give a key to whichever menu is open. Returns the command and value of
-    /// the entry it chose, if it chose one.
-    fn menu_key(&mut self, press: KeyPress) -> Option<(String, String)> {
-        if self.tree.is_open() {
-            match self.tree.handle_key(press)? {
-                tree_menu::Event::Selected { command, value } => Some((command, value)),
-                tree_menu::Event::Closed => None,
-            }
-        } else {
-            match self.menu.handle_key(press)? {
-                menu::Event::Selected { command, value } => Some((command, value)),
-                menu::Event::Closed => None,
+    /// A key for the focused panel. Ctrl-w always moves the keys on. A menu
+    /// or tree menu then takes the key itself. Otherwise the panel's mode, if
+    /// it has one, gets the key, and whatever that leaves unbound is the
+    /// host's: scrolling, `q` to close, Esc back to the editor.
+    async fn panel_key(&mut self, panel: PanelId, mode: Option<String>, press: KeyPress) {
+        let plain = !press.ctrl && !press.alt;
+        if press.ctrl && !press.alt && press.key == EditorKey::Char('w') {
+            self.pending_keys.clear();
+            self.core.panels.cycle_focus();
+            return;
+        }
+        // A menu or tree menu handles its own keys. Choosing an entry runs
+        // the command its plugin named, with the entry's value.
+        match self.core.panels.menu_key(panel, press) {
+            MenuKey::Chosen(command, value) => return self.run_command(&command, Some(value)).await,
+            MenuKey::Handled => return,
+            MenuKey::NotAMenu => {}
+        }
+        if let Some(mode) = mode {
+            match self.keymap_command(press, &mode) {
+                Keymap::Run(command, arg) => return self.run_command(&command, arg).await,
+                Keymap::Pending => return,
+                Keymap::Unbound => {}
             }
         }
+        /// Lines in a page, for PageUp and PageDown.
+        const PAGE: f32 = 20.0;
+        let scroll = match press.key {
+            EditorKey::Escape => {
+                self.core.panels.unfocus();
+                return;
+            }
+            EditorKey::Char('q') if plain => {
+                let closed = UiEvent {
+                    panel,
+                    widget: String::new(),
+                    action: UiAction::Closed,
+                };
+                self.deliver(vec![External::Ui(closed)]).await;
+                return;
+            }
+            EditorKey::Char('j') | EditorKey::Down if plain => Scroll::Lines(1.0),
+            EditorKey::Char('k') | EditorKey::Up if plain => Scroll::Lines(-1.0),
+            EditorKey::PageDown | EditorKey::Char(' ') if plain => Scroll::Lines(PAGE),
+            EditorKey::PageUp => Scroll::Lines(-PAGE),
+            EditorKey::Char('g') | EditorKey::Home if plain => Scroll::Top,
+            EditorKey::Char('G') | EditorKey::End if plain => Scroll::Bottom,
+            _ => return,
+        };
+        self.core.panels.scroll(panel, scroll);
     }
+
 
     /// Look the keys typed so far up in the current mode's keymap. Returns the
     /// command to run, and its argument, once a key completes a binding (or is a
     /// character for the mode's fallback); a key that starts a longer binding
     /// shows what can follow instead.
-    fn keymap_command(&mut self, press: KeyPress) -> Option<(String, Option<String>)> {
+    fn keymap_command(&mut self, press: KeyPress, mode: &str) -> Keymap {
         self.pending_keys.push(press);
         let chords: Vec<KeyChord> = self.pending_keys.iter().map(|&p| p.into()).collect();
-        let mode = self.core.editor.editor().mode().to_string();
         let registry = &self.core.registry;
-        match registry.lookup(&mode, &chords) {
+        match registry.lookup(mode, &chords) {
             Lookup::Command(command) => {
                 self.pending_keys.clear();
-                Some((command, None))
+                Keymap::Run(command, None)
             }
             Lookup::Prefix => {
-                let hint = registry.prefix_hint(&mode, &chords);
+                let hint = registry.prefix_hint(mode, &chords);
                 self.core.editor.editor_mut().set_message(hint);
-                None
+                Keymap::Pending
             }
             Lookup::Unbound => {
                 let in_sequence = self.pending_keys.len() > 1;
                 self.pending_keys.clear();
                 // An unknown key after a prefix just cancels the sequence.
                 if in_sequence {
-                    return None;
+                    return Keymap::Pending;
                 }
                 // Typing modes send unbound characters to their fallback.
-                let fallback = registry.fallback(&mode)?.to_string();
-                Some((fallback, Some(press.typed_char()?.to_string())))
+                match (registry.fallback(mode), press.typed_char()) {
+                    (Some(fallback), Some(c)) => Keymap::Run(fallback.to_string(), Some(c.to_string())),
+                    _ => Keymap::Unbound,
+                }
             }
         }
     }
@@ -300,6 +334,7 @@ impl Session {
     async fn run_command(&mut self, name: &str, arg: Option<String>) {
         match name {
             "quit" => self.quit = true,
+            "panel-focus" => self.core.panels.cycle_focus(),
             "terminal" => self.terminal_request = Some(TerminalRequest::Focus),
             "terminal-toggle" => self.terminal_request = Some(TerminalRequest::Toggle),
             "write" => {
@@ -389,7 +424,7 @@ impl Session {
             Event::ModeChanged(_) => EventKind::ModeChanged,
             Event::CommandExecuted(_) => EventKind::CommandExecuted,
             // These go only to the program's owner, by `deliver`, never here.
-            Event::ProcessOutput(_) | Event::ProcessExited(_) => return,
+            Event::ProcessOutput(_) | Event::ProcessExited(_) | Event::Ui(_) => return,
         };
         for plugin in self.core.registry.subscribers(kind) {
             if let Err(error) = self.plugins.send_event(plugin, &mut self.core, event).await {
@@ -402,4 +437,15 @@ impl Session {
         eprintln!("{error}");
         self.core.editor.editor_mut().set_message(error);
     }
+}
+
+/// What a key means in a keymap.
+enum Keymap {
+    /// Run this command (with this argument).
+    Run(String, Option<String>),
+    /// Used up: part of a longer binding, or the end of a sequence that went
+    /// nowhere.
+    Pending,
+    /// Not bound to anything.
+    Unbound,
 }

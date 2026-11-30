@@ -5,11 +5,12 @@ use wasmtime::component::ResourceTable;
 use wasmtime_wasi::{WasiCtx, WasiCtxView, WasiView};
 
 use super::registry::PluginCommand;
+use super::panels::{Content, tree_node};
 use super::processes::Spawn;
-use super::{Core, EventKind, Programs, host_editor, host_process, host_registry, host_ui, types};
-use crate::components::menu::{MenuItem, MenuSpec};
+use super::{
+    Core, EventKind, Programs, host_editor, host_panels, host_process, host_registry, host_ui, types,
+};
 use crate::components::text_editor::Selection;
-use crate::components::tree_menu::{TreeNode, TreeSpec};
 
 /// A plugin store's data. `core` is only present during a call.
 pub struct HostState {
@@ -157,6 +158,14 @@ impl host_editor::Host for HostState {
         self.core().close_buffer(id)
     }
 
+    fn create_buffer(&mut self, name: String, text: String) -> u32 {
+        self.core().create_buffer(&name, &text)
+    }
+
+    fn set_buffer_text(&mut self, id: u32, text: String) -> bool {
+        self.core().set_buffer_text(id, &text)
+    }
+
     fn get_buffer_id(&mut self) -> u32 {
         self.core().buffer_id
     }
@@ -213,50 +222,23 @@ impl host_editor::Host for HostState {
     }
 }
 
-impl From<types::TreeNode> for TreeNode {
-    fn from(node: types::TreeNode) -> Self {
-        TreeNode {
-            label: node.label,
-            value: node.value,
-            annotation: node.annotation,
-            detail: node.detail,
-            parent: node.parent,
-            branch: node.branch,
-        }
-    }
-}
-
 impl host_ui::Host for HostState {
     fn open_tree_menu(&mut self, menu: types::TreeMenu) {
-        self.core().tree_request = Some(TreeSpec {
-            title: menu.title,
-            nodes: menu.nodes.into_iter().map(TreeNode::from).collect(),
-            on_select: menu.on_select,
-            on_expand: menu.on_expand,
-        });
+        let plugin = self.plugin;
+        let title = menu.title.clone();
+        self.core().panels.open_slot(plugin, title, Content::tree(menu));
     }
 
     fn add_tree_nodes(&mut self, parent: Option<String>, nodes: Vec<types::TreeNode>) {
-        let nodes = nodes.into_iter().map(TreeNode::from).collect();
-        self.core().tree_additions.push((parent, nodes));
+        let plugin = self.plugin;
+        let nodes = nodes.into_iter().map(tree_node).collect();
+        self.core().panels.add_tree_nodes(plugin, parent, nodes);
     }
 
     fn open_menu(&mut self, menu: types::Menu) {
-        self.core().menu_request = Some(MenuSpec {
-            prompt: menu.prompt,
-            input: menu.input,
-            items: menu
-                .items
-                .into_iter()
-                .map(|item| MenuItem {
-                    label: item.label,
-                    value: item.value,
-                    annotation: item.annotation,
-                    detail: item.detail,
-                })
-                .collect(),
-            on_select: menu.on_select,
-        });
+        let plugin = self.plugin;
+        let title = menu.prompt.clone();
+        self.core().panels.open_slot(plugin, title, Content::menu(menu));
     }
 }
 
@@ -334,5 +316,35 @@ impl host_process::Host for HostState {
     fn kill(&mut self, id: u32) {
         let plugin = self.plugin;
         self.core().processes.kill(plugin, id);
+    }
+}
+
+impl host_panels::Host for HostState {
+    fn open_panel(&mut self, spec: types::PanelSpec, content: types::PanelContent) -> u32 {
+        let plugin = self.plugin;
+        match self.core().panels.open(plugin, spec, Content::from_wit(content)) {
+            Ok(id) => id,
+            Err(error) => {
+                // The WIT gives no error here; say why, and hand back an id
+                // that matches no panel, so later calls just do nothing.
+                self.core().editor.editor_mut().set_message(error);
+                0
+            }
+        }
+    }
+
+    fn set_panel_content(&mut self, panel: u32, content: types::PanelContent) -> bool {
+        let plugin = self.plugin;
+        self.core().panels.set_content(plugin, panel, Content::from_wit(content))
+    }
+
+    fn focus_panel(&mut self, panel: Option<u32>) {
+        let plugin = self.plugin;
+        self.core().panels.focus(plugin, panel);
+    }
+
+    fn close_panel(&mut self, panel: u32) {
+        let plugin = self.plugin;
+        self.core().panels.close(plugin, panel);
     }
 }

@@ -65,7 +65,7 @@ fn position(app: &App) -> (usize, usize) {
 
 /// The items in the open menu, in display order.
 fn menu_items(app: &App) -> Vec<menu::MenuItem> {
-    app.menu.matching_items().into_iter().cloned().collect()
+    app.core.panels.menu().expect("a menu is open").matching_items().into_iter().cloned().collect()
 }
 
 fn menu_item(app: &App, label: &str) -> menu::MenuItem {
@@ -131,20 +131,20 @@ fn core_plugin_provides_modes_commands_and_bindings() {
     assert!(app.core.registry.fallback("insert").is_some());
     // The command menu comes from core too, through the generic menu.
     type_keys(&mut app, ":");
-    assert!(app.menu.is_open());
+    assert!(app.core.panels.menu().is_some());
     let items = menu_items(&app);
     assert!(items.len() > 60, "{} commands", items.len());
     assert_eq!(menu_item(&app, "command-menu").annotation, ":");
     assert_eq!(menu_item(&app, "quit").detail, "Close Arrow (app)");
     type_keys(&mut app, "<esc>");
-    assert!(!app.menu.is_open());
+    assert!(app.core.panels.menu().is_none());
 }
 
 #[test]
 fn describe_bindings_lists_and_explains_every_binding() {
     let mut app = app("abc");
     type_keys(&mut app, "?");
-    assert!(app.menu.is_open());
+    assert!(app.core.panels.menu().is_some());
     let items = menu_items(&app);
     // Normal-mode bindings come first, then insert mode.
     assert_eq!(items[0].annotation, "normal");
@@ -160,7 +160,7 @@ fn describe_bindings_lists_and_explains_every_binding() {
     // Search by keys and command name (goto-line-start is also on <home>);
     // choosing explains the binding without running it.
     type_keys(&mut app, "gh<space>goto<ret>");
-    assert!(!app.menu.is_open());
+    assert!(app.core.panels.menu().is_none());
     assert_eq!(
         message(&app),
         "gh in normal mode runs goto-line-start: Go to the start of the line"
@@ -366,7 +366,7 @@ fn dots_that_meet_merge() {
 fn plugin_command_runs_from_the_menu_and_undoes_in_one_step() {
     let mut app = app("b\na\nc");
     type_keys(&mut app, "%:sort-lines<ret>");
-    assert!(!app.menu.is_open());
+    assert!(app.core.panels.menu().is_none());
     assert_eq!(text(&app), "a\nb\nc\n");
     type_keys(&mut app, "u");
     assert_eq!(text(&app), "b\na\nc\n");
@@ -404,7 +404,7 @@ fn other_plugins_edits_keep_dots_in_place_and_undo_separately() {
 /// Move the file manager's highlight down to the node with this value.
 fn highlight(app: &mut App, value: &str) {
     for _ in 0..50 {
-        if app.tree.highlighted_value() == Some(value) {
+        if app.core.panels.tree().and_then(|tree| tree.highlighted_value()) == Some(value) {
             return;
         }
         type_keys(app, "j");
@@ -416,22 +416,22 @@ fn highlight(app: &mut App, value: &str) {
 fn file_manager_browses_and_opens_files() {
     let mut app = app("scratch");
     type_keys(&mut app, "<space>f");
-    assert!(app.tree.is_open());
+    assert!(app.core.panels.tree().is_some());
     // The open buffers come first, then directories sorted by name; hidden
     // ones like .git are left out.
-    assert_eq!(app.tree.highlighted_value(), Some("/buffers"));
+    assert_eq!(app.core.panels.tree().and_then(|tree| tree.highlighted_value()), Some("/buffers"));
     type_keys(&mut app, "j");
-    assert_eq!(app.tree.highlighted_value(), Some("plugins"));
+    assert_eq!(app.core.panels.tree().and_then(|tree| tree.highlighted_value()), Some("plugins"));
 
     highlight(&mut app, "src");
     type_keys(&mut app, "l");
     highlight(&mut app, "src/main.rs");
     // h goes back up and l returns to the same place.
     type_keys(&mut app, "hl");
-    assert_eq!(app.tree.highlighted_value(), Some("src/main.rs"));
+    assert_eq!(app.core.panels.tree().and_then(|tree| tree.highlighted_value()), Some("src/main.rs"));
 
     type_keys(&mut app, "<ret>");
-    assert!(!app.tree.is_open());
+    assert!(app.core.panels.tree().is_none());
     assert!(text(&app).starts_with("//! Arrow"), "{}", &text(&app)[..40]);
     assert_eq!(app.core.editor.editor().name(), "src/main.rs");
     assert_eq!(message(&app), "opened src/main.rs");
@@ -444,7 +444,7 @@ fn file_manager_browses_and_opens_files() {
 fn file_manager_closes_with_escape_and_only_it_can_read_files() {
     let mut app = app("");
     type_keys(&mut app, "<space>f<esc>");
-    assert!(!app.tree.is_open());
+    assert!(app.core.panels.tree().is_none());
     // Plugins without file access can't open files: the command belongs to
     // the files plugin, which runs it in its own sandbox.
     type_keys(&mut app, ":open-file<ret>");
@@ -464,7 +464,7 @@ fn run(app: &mut App, name: &str, arg: &str) {
         app.run_command(name, Some(arg.to_string())).await;
         app.emit_changes(before);
         app.follow_up().await;
-        app.sync_menus().await;
+        app.expand_trees().await;
         app.update_syntax();
     });
 }
@@ -511,10 +511,10 @@ fn buffers_are_switched_from_the_tree_menus() {
 
     // <space>b lists the open buffers; choosing one switches to it.
     type_keys(&mut app, "<space>b");
-    assert!(app.tree.is_open());
+    assert!(app.core.panels.tree().is_some());
     highlight(&mut app, "0");
     type_keys(&mut app, "<ret>");
-    assert!(!app.tree.is_open());
+    assert!(app.core.panels.tree().is_none());
     assert_eq!(app.core.buffer_id, 0);
     assert_eq!(text(&app), "scratch\n");
 
@@ -586,7 +586,7 @@ fn deliver_until(app: &mut App, done: impl Fn(&App) -> bool) -> bool {
     while start.elapsed() < std::time::Duration::from_secs(20) {
         let mut events = Vec::new();
         while let Ok(event) = app.process_events.as_mut().unwrap().try_recv() {
-            events.push(event);
+            events.push(External::Process(event));
         }
         if !events.is_empty() {
             block_on(app.deliver(events));
@@ -624,7 +624,7 @@ fn the_git_plugin_runs_git_and_opens_a_changed_file() {
     type_keys(&mut app, "<space>g");
     // The command returns at once; git's output arrives afterwards.
     assert_eq!(message(&app), "git status…");
-    assert!(deliver_until(&mut app, |app| app.menu.is_open()), "{}", message(&app));
+    assert!(deliver_until(&mut app, |app| app.core.panels.menu().is_some()), "{}", message(&app));
     let item = menu_item(&app, marker);
     assert_eq!((item.annotation.as_str(), item.detail.as_str()), ("??", "untracked"));
     // Its program is forgotten once it has exited.
@@ -635,6 +635,156 @@ fn the_git_plugin_runs_git_and_opens_a_changed_file() {
     type_keys(&mut app, "<ret>");
     assert_eq!(app.core.editor.editor().name(), marker);
     assert_eq!(text(&app), "marked\n");
+}
+
+// ----- Panels, and the markdown preview plugin -----
+
+use crate::plugins::Content;
+use crate::plugins::ui_types::{BoxStyle, Placement, TextSize, WidgetKind};
+use crate::plugins::{Scroll, UiAction, UiEvent};
+
+const EXAMPLE_MD: &str = "tests/fixtures/markdown/example.md";
+
+/// The one panel open, as (id, its widgets).
+fn only_panel(app: &App) -> (u32, Vec<crate::plugins::ui_types::Widget>) {
+    let panels: Vec<_> = app.core.panels.iter().collect();
+    assert_eq!(panels.len(), 1, "one panel open");
+    match &panels[0].content {
+        Content::Widgets(widgets) => (panels[0].id, widgets.clone()),
+        _ => panic!("a widget panel"),
+    }
+}
+
+/// All the text a panel's widgets show, one text widget per line.
+fn panel_text(widgets: &[crate::plugins::ui_types::Widget]) -> String {
+    widgets
+        .iter()
+        .filter_map(|w| match &w.kind {
+            WidgetKind::Text(block) => Some(block.spans.iter().map(|s| s.text.as_str()).collect::<String>()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn ui(app: &mut App, panel: u32, action: UiAction) {
+    let event = UiEvent {
+        panel,
+        widget: "w1".to_string(),
+        action,
+    };
+    block_on(app.deliver(vec![External::Ui(event)]));
+}
+
+#[test]
+fn the_markdown_preview_renders_the_buffer_and_follows_edits() {
+    let mut app = app("");
+    run(&mut app, "open-file", EXAMPLE_MD);
+    type_keys(&mut app, "<space>m");
+    let (panel, widgets) = only_panel(&app);
+    let spec = &app.core.panels.get(panel).unwrap().spec;
+    assert_eq!((spec.title.as_str(), spec.placement, spec.size), ("preview", Placement::Right, 45));
+
+    // Each kind of block comes out as the widget it should.
+    let heading = widgets.iter().find_map(|w| match &w.kind {
+        WidgetKind::Text(block) if block.size == TextSize::Largest => Some(block),
+        _ => None,
+    });
+    assert_eq!(heading.unwrap().spans[0].text, "Example");
+    let text = panel_text(&widgets);
+    for expected in ["•", "one", "1.", "2.", "second", "fn main() {}", "quoted", "a", "2"] {
+        assert!(text.lines().any(|line| line.contains(expected)), "{expected:?} in:\n{text}");
+    }
+    let frames: Vec<BoxStyle> = widgets
+        .iter()
+        .filter_map(|w| match w.kind {
+            WidgetKind::Column(style) if style != BoxStyle::Plain => Some(style),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(frames, [BoxStyle::Code, BoxStyle::Quote, BoxStyle::Card]);
+    let link = widgets.iter().find_map(|w| match &w.kind {
+        WidgetKind::Text(block) => block.spans.iter().find(|s| s.link.is_some()),
+        _ => None,
+    });
+    assert_eq!(link.unwrap().link.as_deref(), Some("other.md"));
+    // Every widget's parent comes before it.
+    for (i, widget) in widgets.iter().enumerate() {
+        if let Some(parent) = &widget.parent {
+            assert!(widgets[..i].iter().any(|w| &w.id == parent), "{} before its parent", widget.id);
+        }
+    }
+
+    // Typing in the buffer redraws the preview.
+    type_keys(&mut app, "ggllinew <esc>");
+    let (_, widgets) = only_panel(&app);
+    assert!(panel_text(&widgets).starts_with("new Example"), "{}", panel_text(&widgets));
+    assert!(app.core.panels.get(panel).unwrap().revision > 0);
+
+    // Clicking the link opens the other file, and the preview follows.
+    ui(&mut app, panel, UiAction::LinkClicked("other.md".into()));
+    assert_eq!(app.core.editor.editor().name(), "tests/fixtures/markdown/other.md");
+    let (_, widgets) = only_panel(&app);
+    assert!(panel_text(&widgets).starts_with("Other page"), "{}", panel_text(&widgets));
+
+    // A buffer that isn't Markdown gets a note instead.
+    run(&mut app, "switch-buffer", "0");
+    let (_, widgets) = only_panel(&app);
+    assert!(panel_text(&widgets).contains("isn't a Markdown file"));
+
+    // The same key closes it.
+    type_keys(&mut app, "<space>m");
+    assert_eq!(app.core.panels.iter().count(), 0);
+}
+
+#[test]
+fn panels_take_the_keys_scroll_and_close() {
+    let mut app = app("");
+    run(&mut app, "open-file", EXAMPLE_MD);
+    type_keys(&mut app, "<space>m");
+    let (panel, _) = only_panel(&app);
+    let text_before = text(&app);
+
+    // Ctrl-w gives the panel the keys; unbound keys scroll it, and never
+    // reach the editor.
+    type_keys(&mut app, "<c-w>");
+    assert_eq!(app.core.panels.focused_id(), Some(panel));
+    type_keys(&mut app, "jjdG");
+    assert_eq!(
+        app.core.panels.take_scrolls(),
+        [(panel, Scroll::Lines(1.0)), (panel, Scroll::Lines(1.0)), (panel, Scroll::Bottom)]
+    );
+    assert_eq!(text(&app), text_before, "the d went nowhere");
+
+    // Esc gives the keys back; then they edit again.
+    type_keys(&mut app, "<esc>");
+    assert_eq!(app.core.panels.focused_id(), None);
+
+    // q closes the focused panel, and the plugin hears of it: <space>m opens
+    // a new one rather than closing a panel that's gone.
+    type_keys(&mut app, "<c-w>q");
+    assert_eq!(app.core.panels.iter().count(), 0);
+    type_keys(&mut app, "<space>m");
+    let (reopened, _) = only_panel(&app);
+    assert_ne!(reopened, panel);
+
+    // Clicking a panel gives it the keys, and clicking the editor takes them
+    // back; k scrolls up.
+    block_on(app.deliver(vec![External::Focus(Some(reopened))]));
+    assert_eq!(app.core.panels.focused_id(), Some(reopened));
+    type_keys(&mut app, "k");
+    assert_eq!(app.core.panels.take_scrolls(), [(reopened, Scroll::Lines(-1.0))]);
+    block_on(app.deliver(vec![External::Focus(None)]));
+    assert_eq!(app.core.panels.focused_id(), None);
+    // A click on a panel that has since closed changes nothing.
+    block_on(app.deliver(vec![External::Focus(Some(9999))]));
+    assert_eq!(app.core.panels.focused_id(), None);
+
+    // The close button works the same way.
+    ui(&mut app, reopened, UiAction::Closed);
+    assert_eq!(app.core.panels.iter().count(), 0);
+    type_keys(&mut app, "<space>m");
+    assert_eq!(app.core.panels.iter().count(), 1);
 }
 
 // ----- The terminal (owned by the window; the session only asks for it) -----

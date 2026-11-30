@@ -1,17 +1,19 @@
-//! The window: hands key presses to the session, asynchronously, and owns the
-//! terminal panel under the status bar.
+//! The window: hands key presses to the session, asynchronously, lays out
+//! plugins' panels around the editor, and owns the terminal under it all.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
-use iced::widget::column;
-use iced::{Element, Subscription, Task, keyboard};
+use iced::widget::operation::{self, AbsoluteOffset, RelativeOffset};
+use iced::widget::{Column, Row, column, container, mouse_area, rule};
+use iced::{Element, Fill, FillPortion, Subscription, Task, keyboard};
+use ropey::Rope;
 
 use crate::components::keys::{self, KeyPress};
-use crate::components::menu::Menu;
+use crate::components::panel::{self, Typed};
 use crate::components::text_editor::TextEditor;
-use crate::components::tree_menu::TreeMenu;
 use crate::config::user_config_dir;
-use crate::plugins::ProcessEvent;
+use crate::plugins::ui_types::Placement;
+use crate::plugins::{BufferId, External, PanelId, Panels, ProcessEvent, Scroll, UiAction, UiEvent};
 use crate::session::{Session, TerminalRequest};
 use crate::terminal::{self, Panel, Started, TerminalConfig};
 
@@ -50,9 +52,13 @@ pub struct App {
     /// Keys waiting their turn: for the session while it is busy, or for the
     /// terminal once a batch has handed it the keys.
     inbox: VecDeque<KeyPress>,
-    /// Output from programs plugins started, waiting for the session to be
-    /// free. Delivered in a batch, whoever has the keys.
-    outputs: Vec<ProcessEvent>,
+    /// Output from programs plugins started, and what the user did in panels,
+    /// waiting for the session to be free. Delivered in a batch, whoever has
+    /// the keys.
+    outputs: Vec<External>,
+    /// What the user has typed into panels' text boxes. It's kept here, not in
+    /// the session, so typing shows at once even while plugins are busy.
+    typed: Typed,
     /// The terminal under the status bar. It lives here rather than in the
     /// session so it keeps running, and drawing, while plugins work.
     terminal: Panel,
@@ -67,6 +73,20 @@ pub enum Message {
     Terminal(u64, terminal::Event),
     /// A program a plugin started wrote something, or exited.
     Process(ProcessEvent),
+    /// The user did something in a plugin's panel.
+    Ui(UiEvent),
+    /// The user clicked a panel (to give it the keys) or the editor (to take
+    /// them back).
+    Focus(Option<PanelId>),
+}
+
+/// What the editor-and-panels layout reports. Its own type because iced's
+/// buttons and mouse areas need messages they can clone, which [`Message`]
+/// can't be (it carries the session); [`App::view`] maps it into `Message`.
+#[derive(Debug, Clone)]
+enum Layout {
+    Ui(UiEvent),
+    Focus(Option<PanelId>),
 }
 
 impl std::fmt::Debug for Message {
@@ -76,6 +96,8 @@ impl std::fmt::Debug for Message {
             Message::Done(_, rest) => f.debug_tuple("Done").field(rest).finish(),
             Message::Terminal(generation, _) => f.debug_tuple("Terminal").field(generation).finish(),
             Message::Process(event) => f.debug_tuple("Process").field(&event.id()).finish(),
+            Message::Ui(event) => f.debug_tuple("Ui").field(event).finish(),
+            Message::Focus(panel) => f.debug_tuple("Focus").field(panel).finish(),
         }
     }
 }
@@ -84,16 +106,25 @@ impl std::fmt::Debug for Message {
 /// rope whose clones share their storage.
 struct Frame {
     editor: TextEditor,
-    menu: Menu,
-    tree: TreeMenu,
+    /// Menus included: they're panels too.
+    panels: Panels,
+    /// The text of each buffer a panel shows.
+    panel_buffers: HashMap<BufferId, Rope>,
 }
 
 impl Frame {
     fn of(session: &Session) -> Self {
+        let core = &session.core;
+        let panel_buffers = core
+            .panels
+            .iter()
+            .filter_map(|p| p.buffer())
+            .filter_map(|id| Some((id, core.buffer_text(id)?.clone())))
+            .collect();
         Self {
-            editor: session.core.editor.clone(),
-            menu: session.menu.clone(),
-            tree: session.tree.clone(),
+            editor: core.editor.clone(),
+            panels: core.panels.clone(),
+            panel_buffers,
         }
     }
 }
@@ -117,11 +148,12 @@ impl App {
             session: None,
             frame: Frame {
                 editor,
-                menu: Menu::new(),
-                tree: TreeMenu::new(),
+                panels: Panels::default(),
+                panel_buffers: HashMap::new(),
             },
             inbox: VecDeque::new(),
             outputs: Vec::new(),
+            typed: Typed::new(),
             terminal: Panel::new(terminal_config),
         };
         let start = Task::perform(Session::start(WELCOME, true), move |mut session| {
@@ -142,6 +174,10 @@ impl App {
                     return iced::exit();
                 }
                 let request = session.terminal_request.take();
+                // Scrolling the focused panel asked for, done by iced.
+                for (id, scroll) in session.core.panels.take_scrolls() {
+                    tasks.push(scroll_task(id, scroll));
+                }
                 // The first time: stream programs' output in as messages.
                 if let Some(events) = session.process_events.take() {
                     tasks.push(Task::run(events, Message::Process));
@@ -159,7 +195,22 @@ impl App {
                 tasks.push(stream(started));
             }
             Message::Terminal(generation, event) => self.terminal.handle(generation, event),
-            Message::Process(event) => self.outputs.push(event),
+            Message::Process(event) => self.outputs.push(External::Process(event)),
+            Message::Ui(event) => {
+                if let UiAction::InputChanged(text) = &event.action {
+                    let revision = self.panels().get(event.panel).map_or(0, |p| p.revision);
+                    let key = (event.panel, event.widget.clone());
+                    self.typed.insert(key, (revision, text.clone()));
+                }
+                self.outputs.push(External::Ui(event));
+            }
+            // Only a change of focus needs the session; most clicks in the
+            // editor, with no panel focused, change nothing.
+            Message::Focus(panel) => {
+                if self.panels().focused_id() != panel {
+                    self.outputs.push(External::Focus(panel));
+                }
+            }
         }
         tasks.push(self.pump());
         self.terminal.sync_size();
@@ -209,11 +260,31 @@ impl App {
         )
     }
 
+    /// The panels as they stand: the session's, or the frame's while it's away.
+    fn panels(&self) -> &Panels {
+        match &self.session {
+            Some(session) => &session.core.panels,
+            None => &self.frame.panels,
+        }
+    }
+
     pub fn view(&self) -> Element<'_, Message> {
         let main = match &self.session {
-            Some(session) => view(&session.core.editor, &session.menu, &session.tree),
-            None => view(&self.frame.editor, &self.frame.menu, &self.frame.tree),
+            Some(session) => {
+                let editor = session.core.editor.view();
+                let core = &session.core;
+                with_panels(editor, &core.panels, |id| core.buffer_text(id), &self.typed)
+            }
+            None => {
+                let frame = &self.frame;
+                let editor = frame.editor.view();
+                with_panels(editor, &frame.panels, |id| frame.panel_buffers.get(&id), &self.typed)
+            }
         };
+        let main = main.map(|layout| match layout {
+            Layout::Ui(event) => Message::Ui(event),
+            Layout::Focus(panel) => Message::Focus(panel),
+        });
         match self.terminal.view() {
             Some(terminal) => column![main, terminal].into(),
             None => main,
@@ -225,13 +296,78 @@ impl App {
     }
 }
 
-fn view<'a>(editor: &'a TextEditor, menu: &'a Menu, tree: &'a TreeMenu) -> Element<'a, Message> {
-    if menu.is_open() {
-        column![editor.view(), menu.view()].into()
-    } else if tree.is_open() {
-        column![editor.view(), tree.view()].into()
-    } else {
-        editor.view()
+/// The editor with plugins' panels around it: bottom panels under it, then
+/// left and right panels beside that. Each panel takes the share of the
+/// window its spec asks for (as a portion, so too many panels shrink rather
+/// than push the editor out).
+///
+/// Clicking a panel gives it the keys; clicking the editor takes them back.
+fn with_panels<'a>(
+    editor: Element<'a, Layout>,
+    panels: &'a Panels,
+    buffer_text: impl Fn(BufferId) -> Option<&'a Rope>,
+    typed: &'a Typed,
+) -> Element<'a, Layout> {
+    if panels.iter().next().is_none() {
+        return editor;
+    }
+    let focused = panels.focused_id();
+    let editor: Element<'a, Layout> = mouse_area(editor).on_press(Layout::Focus(None)).into();
+    let draw = |p: &'a crate::plugins::Panel| -> Element<'a, Layout> {
+        let buffer = p.buffer().and_then(&buffer_text);
+        let drawn = panel::view(p, focused == Some(p.id), buffer, typed).map(Layout::Ui);
+        mouse_area(drawn).on_press(Layout::Focus(Some(p.id))).into()
+    };
+    let share = |p: &crate::plugins::Panel| u16::from(p.spec.size);
+    let placed = |placement: Placement| panels.iter().filter(move |p| p.spec.placement == placement);
+    // The editor keeps at least a tenth of each direction.
+    let left_over = |total: u16| 100u16.saturating_sub(total).max(10);
+
+    // Every area is clipped to its own bounds, so nothing one draws (a long
+    // line in the editor, say) can land on another, and a divider runs
+    // between each, so the file and plugins' UI read as separate places.
+    let bottom_total: u16 = placed(Placement::Bottom).map(share).sum();
+    let editor_area = container(editor).height(FillPortion(left_over(bottom_total))).clip(true);
+    let mut middle = Column::new().push(editor_area);
+    for p in placed(Placement::Bottom) {
+        middle = middle
+            .push(divider(rule::horizontal(1)))
+            .push(container(draw(p)).height(FillPortion(share(p))).clip(true));
+    }
+
+    let side_total: u16 = placed(Placement::Left).chain(placed(Placement::Right)).map(share).sum();
+    let side = |p| container(draw(p)).width(FillPortion(share(p))).height(Fill).clip(true);
+    let mut across = Row::new();
+    for p in placed(Placement::Left) {
+        across = across.push(side(p)).push(divider(rule::vertical(1)));
+    }
+    across = across.push(container(middle).width(FillPortion(left_over(side_total))).height(Fill).clip(true));
+    for p in placed(Placement::Right) {
+        across = across.push(divider(rule::vertical(1))).push(side(p));
+    }
+    across.height(Fill).into()
+}
+
+/// A line between the editor and a panel.
+fn divider<'a>(rule: rule::Rule<'a>) -> Element<'a, Layout> {
+    rule.style(|_| rule::Style {
+        color: iced::Color::from_rgb8(70, 74, 98),
+        radius: 0.0.into(),
+        fill_mode: rule::FillMode::Full,
+        snap: true,
+    })
+    .into()
+}
+
+/// Scroll a panel, as its keys asked.
+fn scroll_task(id: PanelId, scroll: Scroll) -> Task<Message> {
+    /// Pixels in a line of panel text, near enough for scrolling by lines.
+    const LINE: f32 = 20.0;
+    let target = panel::scroll_id(id);
+    match scroll {
+        Scroll::Lines(lines) => operation::scroll_by(target, AbsoluteOffset { x: 0.0, y: lines * LINE }),
+        Scroll::Top => operation::snap_to(target, RelativeOffset { x: 0.0, y: 0.0 }),
+        Scroll::Bottom => operation::snap_to_end(target),
     }
 }
 
@@ -272,6 +408,7 @@ mod tests {
             session: Some(Box::new(session)),
             inbox: VecDeque::new(),
             outputs: Vec::new(),
+            typed: Typed::new(),
             terminal: Panel::new(TerminalConfig::default()),
         };
         // The first key sends the session off in a task; the view falls back to
@@ -283,5 +420,59 @@ mod tests {
         let _ = window.update(press('x'));
         let _ = window.update(press('y'));
         assert_eq!(window.inbox.len(), 2);
+    }
+
+    #[test]
+    fn panels_are_laid_out_and_typing_in_them_is_kept() {
+        use crate::plugins::Content;
+        use crate::plugins::ui_types::{InputSpec, PanelSpec, Widget, WidgetKind};
+
+        let mut session = app("abc");
+        let spec = |placement| PanelSpec {
+            title: "test".into(),
+            placement,
+            size: 30,
+            mode: None,
+        };
+        let input = Widget {
+            id: "name".into(),
+            parent: None,
+            kind: WidgetKind::Input(InputSpec {
+                placeholder: "name".into(),
+                value: String::new(),
+            }),
+        };
+        let panels = &mut session.core.panels;
+        let widgets = panels
+            .open(1, spec(Placement::Right), Content::Widgets(vec![input]))
+            .unwrap();
+        let goals = session.core.create_buffer("*goals*", "1 goal\n");
+        let panels = &mut session.core.panels;
+        panels.open(1, spec(Placement::Bottom), Content::Buffer(goals)).unwrap();
+        panels.open(1, spec(Placement::Left), Content::Buffer(999)).unwrap();
+
+        let mut window = super::App {
+            frame: Frame::of(&session),
+            session: Some(Box::new(session)),
+            inbox: VecDeque::new(),
+            outputs: Vec::new(),
+            typed: Typed::new(),
+            terminal: Panel::new(TerminalConfig::default()),
+        };
+        // Drawn from the session, and from the frame while it's away.
+        let _ = window.view();
+        let session = window.session.take();
+        let _ = window.view();
+        window.session = session;
+
+        let typed = UiEvent {
+            panel: widgets,
+            widget: "name".into(),
+            action: UiAction::InputChanged("Ada".into()),
+        };
+        window.session.take(); // busy, so the event waits
+        let _ = window.update(Message::Ui(typed));
+        assert_eq!(window.typed[&(widgets, "name".to_string())].1, "Ada");
+        assert_eq!(window.outputs.len(), 1, "and the plugin will hear of it");
     }
 }

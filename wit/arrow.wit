@@ -1,4 +1,4 @@
-package arrow:plugin@0.10.0;
+package arrow:plugin@0.12.0;
 
 interface types {
     record selection {
@@ -34,6 +34,9 @@ interface types {
         process-output(process-output),
         /// A program this plugin started has exited. Sent after all its output.
         process-exited(process-exit),
+        /// Something happened in a panel this plugin opened (see the `panels`
+        /// interface). Sent only to that plugin, which needn't subscribe.
+        ui(ui-event),
     }
 
     enum output-stream { stdout, stderr }
@@ -142,6 +145,113 @@ interface types {
     }
 
     /// A key binding, as listed by `list-bindings`.
+    // ----- Plugin UI: panels and their widgets -----
+
+    /// What a piece of text is. The host picks the colours from its theme, so
+    /// every plugin's UI looks like part of the editor.
+    enum role { normal, muted, accent, heading, code, link, error, warning, success }
+
+    enum text-size { small, normal, large, larger, largest }
+
+    /// A run of text with one style.
+    record styled-span {
+        text: string,
+        role: role,
+        bold: bool,
+        italic: bool,
+        monospace: bool,
+        strikethrough: bool,
+        /// Clicking the span sends a `link-clicked` event with this.
+        link: option<string>,
+    }
+
+    /// A paragraph: spans, wrapped to the panel's width.
+    record text-block {
+        spans: list<styled-span>,
+        size: text-size,
+    }
+
+    /// How a column is framed: not at all, as a code block, as a quotation, or
+    /// as a card.
+    enum box-style { plain, code, quote, card }
+
+    record input-spec {
+        placeholder: string,
+        /// The text to show. While the user types, the host shows what they
+        /// typed; new content from the plugin puts this value back, so a plugin
+        /// that redraws while the user types should pass the latest text.
+        value: string,
+    }
+
+    variant widget-kind {
+        /// Children stacked top to bottom.
+        column(box-style),
+        /// Children side by side.
+        row,
+        text(text-block),
+        /// A button with this label. Pressing it sends `clicked`.
+        button(string),
+        /// A one-line text box. Typing sends `input-changed`, Enter `submitted`.
+        input(input-spec),
+        divider,
+        spacer,
+    }
+
+    /// One widget of a panel. WIT has no recursive types, so a panel's
+    /// widgets are a flat list in which each names its parent (a column or
+    /// row given earlier in the list). Widgets without a parent are stacked
+    /// at the top level. `id` is what events report; it should be unique.
+    record widget {
+        id: string,
+        parent: option<string>,
+        kind: widget-kind,
+    }
+
+    enum placement { left, right, bottom }
+
+    record panel-spec {
+        /// Shown in the panel's header.
+        title: string,
+        placement: placement,
+        /// Share of the window's width (left, right) or height (bottom), as a
+        /// percentage from 10 to 90.
+        size: u8,
+        /// The keymap used while the panel has focus: a mode made with
+        /// `define-mode`, whose bindings apply. Keys it leaves unbound scroll
+        /// the panel (j/k, arrows, PageUp/PageDown, g/G), q closes it and Esc
+        /// gives the keys back to the editor. None: the host keys only.
+        mode: option<string>,
+    }
+
+    variant panel-content {
+        widgets(list<widget>),
+        /// The text of a buffer (from `create-buffer`), kept up to date as it
+        /// changes. Shown as plain text, for reading: logs, results, goals.
+        buffer(u32),
+        /// A menu, filtered by what the user types, as `open-menu` shows.
+        /// The host handles its keys while the panel has them; choosing an
+        /// item runs `on-select` and closes the panel.
+        menu(menu),
+        /// A tree menu, as `open-tree-menu` shows; `add-tree-nodes` fills it.
+        tree(tree-menu),
+    }
+
+    variant ui-action {
+        clicked,
+        link-clicked(string),
+        input-changed(string),
+        submitted(string),
+        /// The user closed the panel. It's gone when this arrives.
+        closed,
+    }
+
+    record ui-event {
+        panel: u32,
+        /// The widget's id. Empty for `closed`.
+        widget: string,
+        action: ui-action,
+    }
+
     record binding-info {
         mode: string,
         /// In Kakoune notation, e.g. "gh" or "<a-s>".
@@ -233,6 +343,12 @@ interface editor {
     get-buffer-id: func() -> u32;
     /// Every open buffer, in the order they were opened.
     list-buffers: func() -> list<buffer-info>;
+    /// Open a buffer named `name` holding `text`, without making it current,
+    /// and return its id: a buffer for a plugin to fill, e.g. for a panel.
+    create-buffer: func(name: string, text: string) -> u32;
+    /// Replace all of a buffer's text, whether or not it's the current one.
+    /// Its dots go back to the start. False if there is no such buffer.
+    set-buffer-text: func(id: u32, text: string) -> bool;
 
     /// Show a message in the status bar until the next key press.
     message: func(text: string);
@@ -319,23 +435,44 @@ interface process {
     kill: func(id: u32);
 }
 
+/// Panels: plugin UI beside or below the editor.
+///
+/// A panel shows either widgets (text, rows and columns, buttons, text boxes)
+/// or a buffer's text. The host draws it, scrolls it and gives it the keys
+/// when focused; the plugin describes what's in it and hears what the user
+/// does through `ui` events. Ctrl-w moves the keys between the editor and the
+/// panels.
+interface panels {
+    use types.{panel-spec, panel-content};
+
+    /// Open a panel and return its id.
+    open-panel: func(spec: panel-spec, content: panel-content) -> u32;
+    /// Replace what a panel shows. False if it's gone, or isn't this plugin's.
+    set-panel-content: func(panel: u32, content: panel-content) -> bool;
+    /// Give a panel the keys, or with none, give them back to the editor.
+    focus-panel: func(panel: option<u32>);
+    close-panel: func(panel: u32);
+}
+
 /// The host's user interface.
 interface ui {
     use types.{menu, tree-menu, tree-node};
 
-    /// Show a menu once the current plugin call returns, replacing any open menu
-    /// or tree menu. Choosing an item runs the menu's `on-select` command with
-    /// its value; Escape closes it without running anything.
+    /// Show a menu in a panel at the bottom of the window and give it the keys:
+    /// a shorthand for `open-panel` with `menu` content. It replaces any menu
+    /// or tree menu opened this way, by any plugin, so there is only ever one.
+    /// Choosing an item runs the menu's `on-select` command with its value;
+    /// Escape closes it without running anything.
     open-menu: func(menu: menu);
 
-    /// Show a tree menu once the current plugin call returns, replacing any open
-    /// menu or tree menu. Choosing a leaf runs its `on-select` command with the
-    /// leaf's value; Escape closes it.
+    /// Show a tree menu the same way as `open-menu`. Choosing a leaf runs its
+    /// `on-select` command with the leaf's value; Escape closes it.
     open-tree-menu: func(menu: tree-menu);
 
-    /// Add children to the open tree menu, usually in answer to `on-expand`.
-    /// `parent` is the branch being filled in (none for the top level); it is
-    /// marked complete even if `nodes` is empty. Nodes already present are kept.
+    /// Add children to this plugin's tree menus, usually in answer to
+    /// `on-expand`. `parent` is the branch being filled in (none for the top
+    /// level); it is marked complete even if `nodes` is empty. Nodes already
+    /// present are kept.
     add-tree-nodes: func(parent: option<string>, nodes: list<tree-node>);
 }
 
@@ -344,6 +481,7 @@ world plugin {
     import registry;
     import ui;
     import process;
+    import panels;
     use types.{event};
 
     /// Called once when the plugin loads. Register modes, commands, keys and

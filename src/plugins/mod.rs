@@ -22,6 +22,7 @@
 
 mod buffers;
 mod compile_cache;
+mod panels;
 mod processes;
 mod snapshots;
 mod host_api;
@@ -36,14 +37,15 @@ use wasmtime::component::{Component, HasSelf, Linker, ResourceTable};
 use wasmtime::{Config, Engine, Store, UpdateDeadline};
 use wasmtime_wasi::{FsPerms, WasiCtx};
 
-use crate::components::menu::MenuSpec;
 use crate::components::text_editor::TextEditor;
-use crate::components::tree_menu::{TreeNode, TreeSpec};
 use crate::config::user_config_dir;
 use host_api::HostState;
 pub use buffers::{Buffer, BufferId};
 use snapshots::{Snapshot, SnapshotId};
+pub use panels::{Content, MenuKey, Panel, PanelId, Panels, Scroll, UiAction, UiEvent};
 pub use processes::{ProcessEvent, Processes, Programs};
+/// The WIT types panels are described with, for the code that draws them.
+pub use self::arrow::plugin::types as ui_types;
 pub use registry::{Lookup, Registry};
 
 wasmtime::component::bindgen!({
@@ -53,7 +55,8 @@ wasmtime::component::bindgen!({
 });
 
 use self::arrow::plugin::{
-    editor as host_editor, process as host_process, registry as host_registry, types, ui as host_ui,
+    editor as host_editor, panels as host_panels, process as host_process, registry as host_registry,
+    types, ui as host_ui,
 };
 // `Event` is already defined at this level by bindgen, because the world `use`s it.
 pub use self::arrow::plugin::types::EventKind;
@@ -67,6 +70,7 @@ const BUNDLED: &[(&str, &[u8], bool, &[&str])] = &[
     ("text-tools", include_bytes!(concat!(env!("OUT_DIR"), "/text_tools.wasm")), false, &[]),
     ("files", include_bytes!(concat!(env!("OUT_DIR"), "/files.wasm")), true, &[]),
     ("git", include_bytes!(concat!(env!("OUT_DIR"), "/git.wasm")), false, &["git"]),
+    ("markdown", include_bytes!(concat!(env!("OUT_DIR"), "/markdown.wasm")), false, &[]),
 ];
 
 /// What a plugin may reach outside its sandbox. By default, nothing but
@@ -151,14 +155,10 @@ pub struct Core {
     pub events: VecDeque<Event>,
     /// Commands (with arguments) plugins asked to run once their call returns.
     pub queued_commands: VecDeque<(String, Option<String>)>,
-    /// A menu a plugin asked to show once its call returns.
-    pub menu_request: Option<MenuSpec>,
-    /// A tree menu a plugin asked to show once its call returns.
-    pub tree_request: Option<TreeSpec>,
-    /// Nodes plugins added to the open tree menu, as (parent, nodes).
-    pub tree_additions: Vec<(Option<String>, Vec<TreeNode>)>,
     /// Programs plugins have started (see `processes`).
     pub processes: Processes,
+    /// Panels plugins have opened (see `panels`).
+    pub panels: Panels,
     /// Commands provided by the app itself rather than a plugin (like `quit`), as
     /// (name, description).
     pub app_commands: Vec<(&'static str, &'static str)>,
@@ -417,6 +417,7 @@ impl PluginHost {
             plugin.failed = true;
             // Nothing will handle their output any more.
             core.processes.stop_all_of(index);
+            core.panels.close_all_of(index);
             format!("plugin `{}` failed and was disabled: {e:#}", plugin.name)
         })
     }
@@ -434,4 +435,36 @@ fn plugin_name(path: &Path) -> String {
     path.file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
         .unwrap_or_else(|| path.display().to_string())
+}
+
+/// Something from outside a plugin call, for one plugin: a program's output or
+/// exit, or what the user did in a panel. The window gathers these and the
+/// session delivers them ([`crate::session::Session::deliver`]).
+#[derive(Debug, Clone)]
+pub enum External {
+    Process(ProcessEvent),
+    Ui(UiEvent),
+    /// The user clicked a panel (or the editor, for `None`). Handled by the
+    /// session itself; no plugin hears of it.
+    Focus(Option<PanelId>),
+}
+
+impl External {
+    /// The plugin it's for, if it still exists.
+    pub fn owner(&self, core: &Core) -> Option<usize> {
+        match self {
+            Self::Process(event) => core.processes.owner(event.id()),
+            Self::Ui(event) => core.panels.owner(event.panel),
+            Self::Focus(_) => None,
+        }
+    }
+
+    /// The event its owner receives. `None` for what no plugin hears of.
+    pub fn to_event(&self) -> Option<Event> {
+        match self {
+            Self::Process(event) => Some(event.to_event()),
+            Self::Ui(event) => Some(event.to_event()),
+            Self::Focus(_) => None,
+        }
+    }
 }

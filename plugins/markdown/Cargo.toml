@@ -1,0 +1,13 @@
+[package]
+name = "markdown"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "A live Markdown preview for Arrow, in a panel: the example user of the panels API."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+pulldown-cmark = { version = "0.13.6", default-features = false }
+wit-bindgen = "0.63.0"

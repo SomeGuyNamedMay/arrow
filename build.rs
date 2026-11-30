@@ -11,6 +11,7 @@ const BUNDLED: &[(&str, &str)] = &[
     ("text-tools", "text-tools"),
     ("files", "files"),
     ("git", "git"),
+    ("markdown", "markdown"),
 ];
 
 fn main() {

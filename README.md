@@ -56,6 +56,8 @@ first, then act, and every command acts at every dot at once.
 | `Ctrl-s` or `:write` | save the buffer to its file |
 | `Space k` | close the current buffer (refused if it has unsaved changes; `:discard-buffer` closes it anyway) |
 | `Space g` | list the files git reports as changed, and open one |
+| `Space m` | preview the current Markdown file in a panel beside it (again to close) |
+| `Ctrl-w` or click | move the keys to the next panel (or the one clicked), and back to the editor |
 | `Ctrl-t` | open the terminal and type into it (in the terminal: back to the editor) |
 | `Alt-t` | show or hide the terminal |
 | `Alt-s`, `Space d`, `Space c` | sort lines, duplicate line, count words (from the text-tools plugin) |
@@ -152,9 +154,11 @@ A plugin is a WebAssembly component for the `plugin` world in
   `"gh"`, `"<a-s>"`, `"<space>d"`);
 - subscribe to events: startup, buffer and selection changes, mode changes,
   and commands run;
-- open menus and tree menus for the user to pick from;
+- open menus and tree menus for the user to pick from (shown, like everything
+  else, in a panel: they can be focused, clicked and closed the same way);
 - run programs and talk to them through their standard input and output, if
-  the user allows it (see below).
+  the user allows it (see below);
+- show UI of their own in panels beside or below the editor (see below).
 
 The easiest way to write one is Rust with
 [`wit-bindgen`](https://github.com/bytecodealliance/wit-bindgen), as the
@@ -167,6 +171,34 @@ it but stdout and stderr (the bundled file manager also gets read-only access
 to the folder Arrow was started in). A plugin call that runs for more than
 about half a second is stopped, and a plugin that crashes or times out is
 disabled without taking the editor down.
+
+### Panels
+
+The `panels` interface lets a plugin open a panel on the left, right or bottom
+of the window, showing either widgets or a buffer's text. The widgets are:
+
+- styled text, with roles such as heading, code or link, and sizes;
+- columns, which can be framed as code, a quote or a card;
+- rows, buttons, one-line text inputs, dividers and spacers.
+
+Arrow draws the panel in its own colours, and plugins don't draw anything
+themselves. Because WIT can't describe a tree directly, a panel's widgets are
+a flat list in which each names its parent column or row. What the user does
+comes back as `ui` events, sent only to the plugin that owns the panel:
+clicking a button or a link, typing, pressing Enter, or closing the panel.
+
+Clicking a panel, or `Ctrl-w`, gives it the keys: it's outlined and its
+header lists what they do. Clicking the editor, or `Esc`, takes them back. A
+panel can name a mode whose bindings then
+apply. Keys it leaves unbound are Arrow's: `j` `k`, the arrows, `PageUp`
+`PageDown` and `g` `G` scroll; `q` closes the panel; and `Esc` goes back to the
+editor. `create-buffer` and `set-buffer-text` let a plugin fill a buffer of its
+own, such as a log or a proof assistant's goals, and show it in a panel without
+it becoming the current buffer.
+
+[`plugins/markdown`](plugins/markdown) is the example: `Space m` shows the
+current Markdown buffer rendered, keeps it up to date as you type and switch
+buffers, and opens linked files when you click their links.
 
 ### Running programs
 

@@ -93,10 +93,14 @@ impl TextEditor {
     }
 
     pub fn view<'a, Message: 'a>(&'a self) -> Element<'a, Message> {
+        // Lines aren't wrapped, so a long one is wider than the editor. Clip
+        // it to the editor's own area, or it would be drawn over whatever is
+        // beside the editor (a plugin's panel, say).
         let buffer = container(responsive(move |size| self.view_lines(size)))
             .padding(PADDING)
             .width(Fill)
             .height(Fill)
+            .clip(true)
             .style(|_| container::Style {
                 background: Some(BACKGROUND.into()),
                 text_color: Some(TEXT),
@@ -254,6 +258,8 @@ impl TextEditor {
         )
         .padding([4.0, 8.0])
         .width(Fill)
+        // A long message mustn't run on past the editor either.
+        .clip(true)
         .style(|_| container::Style {
             background: Some(MODELINE.into()),
             text_color: Some(MODELINE_TEXT),
