@@ -1,19 +1,15 @@
 //! Grammar loading, incremental parsing and highlighting, against the tiny demo
 //! grammar in `tests/fixtures`.
 
-use std::path::{Path, PathBuf};
+
 
 use iced::Color;
 
-use super::config::{DEFAULT_THEME, parse_color};
+use super::config::DEFAULT_THEME;
 use super::*;
 
-fn fixtures() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/syntax")
-}
-
 fn syntax() -> Syntax {
-    Syntax::new(Languages::load(&fixtures()).unwrap()).unwrap()
+    Syntax::new(fixture_languages()).unwrap()
 }
 
 fn demo_buffer(text: &str) -> TextEditor {
@@ -82,14 +78,14 @@ fn highlights_use_the_theme_innermost_and_first_pattern_first() {
     let at = |i: usize| hex(colors[i]);
     assert_eq!(at(0), "#ff0000", "`let` is a keyword (theme)");
     assert_eq!(at(3), "-", "spaces aren't captured");
-    // `x` is captured as @variable first, so later patterns don't recolour it.
+    // `x` is captured as @variable first, so later patterns don't recolor it.
     assert_eq!(at(4), "#0000ff");
     assert_eq!(at(8), "#00ff00", "`y` falls through to @variable.other");
     let comment = hex(DEFAULT_THEME.iter().find(|(n, _)| *n == "comment").map(|(_, c)| *c));
     assert_eq!(at(11), comment, "comments use the default theme");
-    assert_eq!(at(13), comment, "and colour every character, not every byte");
+    assert_eq!(at(13), comment, "and color every character, not every byte");
 
-    // Only the requested characters are coloured.
+    // Only the requested characters are colored.
     let visible = editor.highlighter().unwrap().colors(rope, 4..9);
     assert_eq!(visible.len(), 5);
     assert_eq!(hex(visible[0]), "#0000ff");
@@ -105,6 +101,4 @@ fn missing_grammars_and_bad_config_are_reported() {
     // Reported once, not on every key.
     assert!(syntax.update(0, &mut editor).is_ok());
 
-    assert!(parse_color("#12345").is_none());
-    assert_eq!(hex(parse_color("#0a0B0c")), "#0a0b0c");
 }

@@ -19,11 +19,10 @@
 //! calls, so this is how output reaches them at all.
 //!
 //! Who may run what is the user's call ([`Programs`]): bundled plugins are
-//! allowed theirs by the host; others are listed in `plugins.toml`.
+//! allowed theirs by the host; the config plugin allows others theirs.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::path::Path;
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -59,6 +58,19 @@ impl Programs {
             Self::None
         } else {
             Self::Listed(list)
+        }
+    }
+
+    /// Everything either allows.
+    pub fn union(&self, other: &Self) -> Self {
+        match (self, other) {
+            (Self::Any, _) | (_, Self::Any) => Self::Any,
+            (Self::None, other) | (other, Self::None) => other.clone(),
+            (Self::Listed(a), Self::Listed(b)) => {
+                let mut both = a.clone();
+                both.extend(b.iter().filter(|p| !a.contains(p)).cloned());
+                Self::Listed(both)
+            }
         }
     }
 
@@ -181,7 +193,7 @@ impl Processes {
     pub fn spawn(&mut self, owner: usize, allowed: &Programs, spawn: Spawn) -> Result<ProcessId, String> {
         if !allowed.allows(&spawn.program) {
             return Err(format!(
-                "this plugin isn't allowed to run `{}`: allow it in plugins.toml",
+                "this plugin isn't allowed to run `{}`: the config plugin can allow it (config.allow-programs)",
                 spawn.program
             ));
         }
@@ -356,39 +368,6 @@ fn hide_console_window(command: &mut Command) {
     let _ = command;
 }
 
-/// Read `plugins.toml` from `dir`: the programs each named plugin may run.
-/// A missing file grants nothing.
-///
-/// ```toml
-/// [plugins.proof]
-/// run = ["coqtop"]
-/// ```
-pub fn load_permissions(dir: &Path) -> Result<HashMap<String, Programs>, String> {
-    #[derive(serde::Deserialize, Default)]
-    #[serde(deny_unknown_fields)]
-    struct File {
-        #[serde(default)]
-        plugins: HashMap<String, Plugin>,
-    }
-    #[derive(serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct Plugin {
-        #[serde(default)]
-        run: Vec<String>,
-    }
-    let path = dir.join("plugins.toml");
-    let file: File = match std::fs::read_to_string(&path) {
-        Ok(text) => toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => File::default(),
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    };
-    Ok(file
-        .plugins
-        .into_iter()
-        .map(|(name, plugin)| (name, Programs::from_list(plugin.run)))
-        .collect())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -408,24 +387,10 @@ mod tests {
         assert!(!Programs::None.allows("coqtop"));
         assert!(Programs::from_list(vec!["*".into()]).allows("anything"));
         assert_eq!(Programs::from_list(Vec::new()), Programs::None);
-    }
-
-    #[test]
-    fn permissions_come_from_plugins_toml() {
-        let dir = Path::new("target/arrow-test-writes/permissions");
-        let _ = std::fs::remove_dir_all(dir);
-        std::fs::create_dir_all(dir).unwrap();
-        assert!(load_permissions(dir).unwrap().is_empty(), "no file grants nothing");
-        std::fs::write(
-            dir.join("plugins.toml"),
-            "[plugins.proof]\nrun = [\"coqtop\"]\n[plugins.shell]\nrun = [\"*\"]\n",
-        )
-        .unwrap();
-        let permissions = load_permissions(dir).unwrap();
-        assert!(permissions["proof"].allows("coqtop"));
-        assert_eq!(permissions["shell"], Programs::Any);
-        std::fs::write(dir.join("plugins.toml"), "[plugins.x]\nrnu = []\n").unwrap();
-        assert!(load_permissions(dir).is_err(), "typos are reported");
+        let git = Programs::from_list(vec!["git".into()]);
+        assert!(git.union(&allowed).allows("git") && git.union(&allowed).allows("coqtop"));
+        assert_eq!(git.union(&Programs::Any), Programs::Any);
+        assert_eq!(Programs::None.union(&git), git);
     }
 
     /// Collect events until program `id` exits.
@@ -508,7 +473,7 @@ mod tests {
         let mut processes = Processes::default();
         let _events = processes.connect();
         let error = processes.spawn(1, &Programs::None, shell()).unwrap_err();
-        assert!(error.contains("plugins.toml"), "{error}");
+        assert!(error.contains("allow-programs"), "{error}");
         let missing = Spawn {
             program: "arrow-no-such-program".into(),
             args: Vec::new(),

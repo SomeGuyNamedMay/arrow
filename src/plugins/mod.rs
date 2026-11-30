@@ -24,7 +24,10 @@ mod buffers;
 mod compile_cache;
 mod panels;
 mod processes;
+mod settings;
 mod snapshots;
+mod status;
+mod themes;
 mod host_api;
 mod registry;
 
@@ -44,6 +47,10 @@ pub use buffers::{Buffer, BufferId};
 use snapshots::{Snapshot, SnapshotId};
 pub use panels::{Content, MenuKey, Panel, PanelId, Panels, Scroll, UiAction, UiEvent};
 pub use processes::{ProcessEvent, Processes, Programs};
+pub use settings::Settings;
+pub use self::arrow::plugin::status::{Segment, Side};
+pub use status::{Status, StatusLayout};
+pub use themes::Themes;
 /// The WIT types panels are described with, for the code that draws them.
 pub use self::arrow::plugin::types as ui_types;
 pub use registry::{Lookup, Registry};
@@ -55,8 +62,8 @@ wasmtime::component::bindgen!({
 });
 
 use self::arrow::plugin::{
-    editor as host_editor, panels as host_panels, process as host_process, registry as host_registry,
-    types, ui as host_ui,
+    config as host_config, editor as host_editor, panels as host_panels, process as host_process,
+    registry as host_registry, status as host_status, themes as host_themes, types, ui as host_ui,
 };
 // `Event` is already defined at this level by bindgen, because the world `use`s it.
 pub use self::arrow::plugin::types::EventKind;
@@ -71,6 +78,7 @@ const BUNDLED: &[(&str, &[u8], bool, &[&str])] = &[
     ("files", include_bytes!(concat!(env!("OUT_DIR"), "/files.wasm")), true, &[]),
     ("git", include_bytes!(concat!(env!("OUT_DIR"), "/git.wasm")), false, &["git"]),
     ("markdown", include_bytes!(concat!(env!("OUT_DIR"), "/markdown.wasm")), false, &[]),
+    ("themes", include_bytes!(concat!(env!("OUT_DIR"), "/themes.wasm")), false, &[]),
 ];
 
 /// What a plugin may reach outside its sandbox. By default, nothing but
@@ -159,6 +167,14 @@ pub struct Core {
     pub processes: Processes,
     /// Panels plugins have opened (see `panels`).
     pub panels: Panels,
+    /// Plugins' status bar segments, and the user's layout (see `status`).
+    pub status: Status,
+    /// What the config plugin has set (see `settings`).
+    pub settings: Settings,
+    /// Themes plugins have offered, and the one in use (see `themes`).
+    pub themes: Themes,
+    /// Index of the config plugin: the only one that may change settings.
+    pub config_plugin: Option<usize>,
     /// Commands provided by the app itself rather than a plugin (like `quit`), as
     /// (name, description).
     pub app_commands: Vec<(&'static str, &'static str)>,
@@ -210,6 +226,9 @@ impl Core {
 
 struct LoadedPlugin {
     name: String,
+    /// What it may run on its own account (a bundled plugin's), before the
+    /// config plugin allows it anything more.
+    own_programs: Programs,
     store: Store<HostState>,
     bindings: Plugin,
     /// Set after a trap or timeout. The instance can't safely be used again.
@@ -232,6 +251,8 @@ pub struct PluginHost {
     /// Where compiled plugins are kept between runs. `None` compiles every time
     /// (tests use that, so they never touch the user's cache).
     cache: Option<PathBuf>,
+    /// The config plugin's permissions revision last applied to the plugins.
+    permissions_applied: u64,
 }
 
 impl PluginHost {
@@ -246,6 +267,7 @@ impl PluginHost {
             plugins: Vec::new(),
             stand_in: None,
             cache,
+            permissions_applied: 0,
         }
     }
 
@@ -268,17 +290,31 @@ impl PluginHost {
         errors
     }
 
+    /// Load the config plugin, from `config.wasm`'s bytes, and run its `init`,
+    /// in which it sets things up. It alone may use the `config` interface.
+    pub async fn load_config(&mut self, bytes: &[u8], core: &mut Core) -> Result<(), String> {
+        let component = compile_cache::load(engine(), bytes, self.cache.as_deref())
+            .map_err(|e| format!("the config plugin (config.wasm): {e:#}"))?;
+        // It must be the config plugin during its `init`, when it does most of
+        // its work, so this is set first...
+        let index = self.plugins.len();
+        core.config_plugin = Some(index);
+        let result = self.load("config", &component, core, Access::default()).await;
+        // ...and undone if it never loaded, so the index can't pass to the
+        // next plugin loaded.
+        if self.plugins.get(index).is_none_or(|p| p.name != "config") {
+            core.config_plugin = None;
+        }
+        result
+    }
+
     /// Load every `*.wasm` in the user plugin directory, in name order, with
-    /// the programs `plugins.toml` allows each to run.
+    /// the programs the config plugin allows each to run.
     pub async fn load_user_plugins(&mut self, core: &mut Core) -> Vec<String> {
-        let (Some(config), Some(dir)) = (user_config_dir(), user_plugin_dir()) else {
+        let Some(dir) = user_plugin_dir() else {
             return Vec::new();
         };
         let mut errors = Vec::new();
-        let mut permissions = processes::load_permissions(&config).unwrap_or_else(|error| {
-            errors.push(error);
-            HashMap::new()
-        });
         let Ok(entries) = std::fs::read_dir(&dir) else {
             return Vec::new();
         };
@@ -289,7 +325,7 @@ impl PluginHost {
         paths.sort();
         for path in &paths {
             let name = plugin_name(path);
-            let programs = permissions.remove(&name).unwrap_or_default();
+            let programs = core.settings.permissions.get(&name).cloned().unwrap_or_default();
             if let Err(error) = self.load_file(path, core, programs).await {
                 errors.push(error);
             }
@@ -333,7 +369,7 @@ impl PluginHost {
                 core: None,
                 plugin: self.plugins.len(),
                 ticks_left: INIT_TICKS,
-                programs: access.programs,
+                programs: access.programs.clone(),
                 wasi,
                 table: ResourceTable::new(),
             },
@@ -353,6 +389,7 @@ impl PluginHost {
             .map_err(|e| format!("plugin `{name}` failed to load: {e:#}"))?;
         self.plugins.push(LoadedPlugin {
             name: name.to_string(),
+            own_programs: access.programs,
             store,
             bindings,
             failed: false,
@@ -413,13 +450,32 @@ impl PluginHost {
             .take()
             .expect("the core is returned after every call");
         self.stand_in = Some(std::mem::replace(core, lent));
-        result.map_err(|e| {
+        let result = result.map_err(|e| {
             plugin.failed = true;
             // Nothing will handle their output any more.
             core.processes.stop_all_of(index);
             core.panels.close_all_of(index);
+            core.status.remove_all_of(index);
+            core.themes.remove_all_of(index);
             format!("plugin `{}` failed and was disabled: {e:#}", plugin.name)
-        })
+        });
+        self.apply_permissions(core);
+        core.themes.apply(&mut core.settings);
+        result
+    }
+
+    /// If the config plugin has allowed programs since last time, give each
+    /// loaded plugin its own programs plus what it has been allowed.
+    fn apply_permissions(&mut self, core: &Core) {
+        let settings = &core.settings;
+        if settings.permissions_revision == self.permissions_applied {
+            return;
+        }
+        self.permissions_applied = settings.permissions_revision;
+        for plugin in &mut self.plugins {
+            let allowed = settings.permissions.get(&plugin.name).cloned().unwrap_or_default();
+            plugin.store.data_mut().programs = plugin.own_programs.union(&allowed);
+        }
     }
 }
 
@@ -430,7 +486,8 @@ enum Call<'a> {
     Event(&'a Event),
 }
 
-/// A user plugin's name: its file name without `.wasm`. `plugins.toml` uses it.
+/// A user plugin's name: its file name without `.wasm`. `config.allow-programs`
+/// uses it.
 fn plugin_name(path: &Path) -> String {
     path.file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())
@@ -447,6 +504,8 @@ pub enum External {
     /// The user clicked a panel (or the editor, for `None`). Handled by the
     /// session itself; no plugin hears of it.
     Focus(Option<PanelId>),
+    /// The user clicked a status bar segment: run its command.
+    Run(String),
 }
 
 impl External {
@@ -455,7 +514,7 @@ impl External {
         match self {
             Self::Process(event) => core.processes.owner(event.id()),
             Self::Ui(event) => core.panels.owner(event.panel),
-            Self::Focus(_) => None,
+            Self::Focus(_) | Self::Run(_) => None,
         }
     }
 
@@ -464,7 +523,7 @@ impl External {
         match self {
             Self::Process(event) => Some(event.to_event()),
             Self::Ui(event) => Some(event.to_event()),
-            Self::Focus(_) => None,
+            Self::Focus(_) | Self::Run(_) => None,
         }
     }
 }

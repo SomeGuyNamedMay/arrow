@@ -4,14 +4,18 @@
 use std::{env, path::PathBuf, process::Command};
 
 const PLUGIN_TARGET: &str = "wasm32-wasip2";
-/// Plugins to bundle: (crate name, directory under `plugins/`). Core comes first
-/// so the others can bind its commands.
+/// Plugins to build: (crate name, directory under `plugins/`). All but the last
+/// are bundled into the executable (core first, so the others can bind its
+/// commands); `config-example` is built for the tests and as a starting point
+/// for users' config plugins.
 const BUNDLED: &[(&str, &str)] = &[
     ("arrow-core", "core"),
     ("text-tools", "text-tools"),
     ("files", "files"),
     ("git", "git"),
     ("markdown", "markdown"),
+    ("themes", "themes"),
+    ("config-example", "config-example"),
 ];
 
 fn main() {

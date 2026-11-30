@@ -1,4 +1,5 @@
-//! Where the user's setup lives: plugins, grammars and `languages.toml`.
+//! Where the user's setup lives: the config plugin (`config.wasm`), other
+//! plugins, grammars and highlight queries.
 
 use std::path::PathBuf;
 

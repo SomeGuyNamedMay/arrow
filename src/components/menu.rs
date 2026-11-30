@@ -10,6 +10,7 @@
 //! the order the plugin gave them, except that an exact match moves to the top,
 //! so ranking is up to the plugin.
 
+use crate::theme;
 use iced::widget::text::{LineHeight, Span, Wrapping};
 use iced::widget::{Column, column, container, rich_text, row, span, text};
 use iced::{Color, Element, Fill, Font, Length};
@@ -28,13 +29,6 @@ const MIN_ANNOTATION_WIDTH: f32 = 70.0;
 const CHAR_WIDTH: f32 = FONT_SIZE * 0.62;
 const COLUMN_GAP: f32 = 16.0;
 
-const BACKGROUND: Color = Color::from_rgb8(24, 25, 32);
-const TEXT: Color = Color::from_rgb8(220, 220, 225);
-const DIM: Color = Color::from_rgb8(120, 123, 140);
-const PROMPT: Color = Color::from_rgb8(120, 200, 255);
-const MATCH: Color = Color::from_rgb8(255, 196, 92);
-const SELECTED_ROW: Color = Color::from_rgb8(50, 56, 82);
-const CURSOR: Color = Color::from_rgb8(220, 220, 225);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MenuItem {
@@ -215,11 +209,11 @@ impl Menu {
             self.selected + 1
         };
         let prompt = rich_text(vec![
-            span(format!("{position}/{} ", self.matches.len())).color(DIM),
-            span(format!("{} ", spec.prompt)).color(PROMPT),
-            span(self.input.clone()).color(TEXT),
+            span(format!("{position}/{} ", self.matches.len())).color(theme::palette().menu_dim),
+            span(format!("{} ", spec.prompt)).color(theme::palette().menu_prompt),
+            span(self.input.clone()).color(theme::palette().menu_text),
             // Block cursor at the end of the input.
-            span(" ").background(CURSOR),
+            span(" ").background(theme::palette().menu_cursor),
         ] as Vec<Span<'static, (), Font>>)
         .font(Font::MONOSPACE)
         .size(FONT_SIZE)
@@ -242,7 +236,7 @@ impl Menu {
 
         let terms = self.terms();
         let rows: Vec<Element<'a, Message>> = if self.matches.is_empty() {
-            vec![label("No match".to_string(), DIM).into()]
+            vec![label("No match".to_string(), theme::palette().menu_dim).into()]
         } else {
             self.matches
                 .iter()
@@ -259,16 +253,16 @@ impl Menu {
                         .width(Length::Fixed(label_width));
                     let content = row![
                         name,
-                        label(item.annotation.clone(), PROMPT)
+                        label(item.annotation.clone(), theme::palette().menu_prompt)
                             .width(Length::Fixed(annotation_width)),
-                        label(item.detail.clone(), DIM),
+                        label(item.detail.clone(), theme::palette().menu_dim),
                     ];
                     let selected = row_index == self.selected;
                     container(content)
                         .width(Fill)
                         .padding([0.0, 4.0])
                         .style(move |_| container::Style {
-                            background: selected.then(|| SELECTED_ROW.into()),
+                            background: selected.then(|| theme::palette().menu_selected_row.into()),
                             ..Default::default()
                         })
                         .into()
@@ -280,8 +274,8 @@ impl Menu {
             .padding([4.0, 8.0])
             .width(Fill)
             .style(|_| container::Style {
-                background: Some(BACKGROUND.into()),
-                text_color: Some(TEXT),
+                background: Some(theme::palette().menu_background.into()),
+                text_color: Some(theme::palette().menu_text),
                 ..Default::default()
             })
             .into()
@@ -338,7 +332,7 @@ fn highlighted(label: &str, terms: &[String]) -> Vec<Span<'static, (), Font>> {
 }
 
 fn label_span(content: String, is_match: bool) -> Span<'static, (), Font> {
-    span(content).color(if is_match { MATCH } else { TEXT })
+    span(content).color(if is_match { theme::palette().menu_match } else { theme::palette().menu_text })
 }
 
 #[cfg(test)]

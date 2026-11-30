@@ -10,10 +10,11 @@ use ropey::Rope;
 
 use crate::components::keys::{self, KeyPress};
 use crate::components::panel::{self, Typed};
+use crate::components::status_bar;
 use crate::components::text_editor::TextEditor;
 use crate::config::user_config_dir;
 use crate::plugins::ui_types::Placement;
-use crate::plugins::{BufferId, External, PanelId, Panels, ProcessEvent, Scroll, UiAction, UiEvent};
+use crate::plugins::{BufferId, External, PanelId, Panels, ProcessEvent, Scroll, Status, UiAction, UiEvent};
 use crate::session::{Session, TerminalRequest};
 use crate::terminal::{self, Panel, Started, TerminalConfig};
 
@@ -62,6 +63,8 @@ pub struct App {
     /// The terminal under the status bar. It lives here rather than in the
     /// session so it keeps running, and drawing, while plugins work.
     terminal: Panel,
+    /// The config's terminal settings revision the terminal has.
+    terminal_revision: u64,
 }
 
 pub enum Message {
@@ -78,6 +81,8 @@ pub enum Message {
     /// The user clicked a panel (to give it the keys) or the editor (to take
     /// them back).
     Focus(Option<PanelId>),
+    /// The user clicked a status bar segment with this command.
+    Run(String),
 }
 
 /// What the editor-and-panels layout reports. Its own type because iced's
@@ -87,6 +92,7 @@ pub enum Message {
 enum Layout {
     Ui(UiEvent),
     Focus(Option<PanelId>),
+    Run(String),
 }
 
 impl std::fmt::Debug for Message {
@@ -98,6 +104,7 @@ impl std::fmt::Debug for Message {
             Message::Process(event) => f.debug_tuple("Process").field(&event.id()).finish(),
             Message::Ui(event) => f.debug_tuple("Ui").field(event).finish(),
             Message::Focus(panel) => f.debug_tuple("Focus").field(panel).finish(),
+            Message::Run(command) => f.debug_tuple("Run").field(command).finish(),
         }
     }
 }
@@ -106,6 +113,9 @@ impl std::fmt::Debug for Message {
 /// rope whose clones share their storage.
 struct Frame {
     editor: TextEditor,
+    /// For the status bar.
+    status: Status,
+    buffer_id: BufferId,
     /// Menus included: they're panels too.
     panels: Panels,
     /// The text of each buffer a panel shows.
@@ -123,6 +133,8 @@ impl Frame {
             .collect();
         Self {
             editor: core.editor.clone(),
+            status: core.status.clone(),
+            buffer_id: core.buffer_id,
             panels: core.panels.clone(),
             panel_buffers,
         }
@@ -132,12 +144,10 @@ impl Frame {
 impl App {
     /// Start with the welcome text on screen while plugins load in the background.
     pub fn new() -> (Self, Task<Message>) {
-        let mut startup_error = None;
+        // The terminal's history is kept in the config directory. Its shell
+        // and height come later, from the config plugin.
         let terminal_config = match user_config_dir() {
-            Some(dir) => TerminalConfig::load(&dir).unwrap_or_else(|error| {
-                startup_error = Some(error);
-                TerminalConfig::default()
-            }),
+            Some(dir) => TerminalConfig::default().with_transcript_in(&dir),
             None => TerminalConfig::default(),
         };
         // Until the session arrives, keys wait in the inbox. Say so, so the
@@ -148,6 +158,8 @@ impl App {
             session: None,
             frame: Frame {
                 editor,
+                status: Status::default(),
+                buffer_id: 0,
                 panels: Panels::default(),
                 panel_buffers: HashMap::new(),
             },
@@ -155,11 +167,9 @@ impl App {
             outputs: Vec::new(),
             typed: Typed::new(),
             terminal: Panel::new(terminal_config),
+            terminal_revision: 0,
         };
-        let start = Task::perform(Session::start(WELCOME, true), move |mut session| {
-            if let Some(error) = &startup_error {
-                session.core.editor.editor_mut().set_message(error.clone());
-            }
+        let start = Task::perform(Session::start(WELCOME, true), |session| {
             Message::Done(Box::new(session), Vec::new())
         });
         (app, start)
@@ -174,6 +184,12 @@ impl App {
                     return iced::exit();
                 }
                 let request = session.terminal_request.take();
+                // New terminal settings from the config plugin.
+                let settings = &session.core.settings;
+                if settings.terminal_revision != self.terminal_revision {
+                    self.terminal_revision = settings.terminal_revision;
+                    self.terminal.set_config(settings.terminal.clone());
+                }
                 // Scrolling the focused panel asked for, done by iced.
                 for (id, scroll) in session.core.panels.take_scrolls() {
                     tasks.push(scroll_task(id, scroll));
@@ -211,6 +227,7 @@ impl App {
                     self.outputs.push(External::Focus(panel));
                 }
             }
+            Message::Run(command) => self.outputs.push(External::Run(command)),
         }
         tasks.push(self.pump());
         self.terminal.sync_size();
@@ -271,19 +288,21 @@ impl App {
     pub fn view(&self) -> Element<'_, Message> {
         let main = match &self.session {
             Some(session) => {
-                let editor = session.core.editor.view();
+                let core = &session.core;
+                let editor = editor_area(&core.editor, &core.status, core.buffer_id);
                 let core = &session.core;
                 with_panels(editor, &core.panels, |id| core.buffer_text(id), &self.typed)
             }
             None => {
                 let frame = &self.frame;
-                let editor = frame.editor.view();
+                let editor = editor_area(&frame.editor, &frame.status, frame.buffer_id);
                 with_panels(editor, &frame.panels, |id| frame.panel_buffers.get(&id), &self.typed)
             }
         };
         let main = main.map(|layout| match layout {
             Layout::Ui(event) => Message::Ui(event),
             Layout::Focus(panel) => Message::Focus(panel),
+            Layout::Run(command) => Message::Run(command),
         });
         match self.terminal.view() {
             Some(terminal) => column![main, terminal].into(),
@@ -294,6 +313,11 @@ impl App {
     pub fn subscription(&self) -> Subscription<Message> {
         keyboard::listen().filter_map(key_message)
     }
+}
+
+/// The editor's text with the status bar under it.
+fn editor_area<'a>(editor: &'a TextEditor, status: &'a Status, buffer: BufferId) -> Element<'a, Layout> {
+    column![editor.view(), status_bar::view(editor.editor(), status, buffer, Layout::Run)].into()
 }
 
 /// The editor with plugins' panels around it: bottom panels under it, then
@@ -351,7 +375,7 @@ fn with_panels<'a>(
 /// A line between the editor and a panel.
 fn divider<'a>(rule: rule::Rule<'a>) -> Element<'a, Layout> {
     rule.style(|_| rule::Style {
-        color: iced::Color::from_rgb8(70, 74, 98),
+        color: crate::theme::palette().divider,
         radius: 0.0.into(),
         fill_mode: rule::FillMode::Full,
         snap: true,
@@ -410,6 +434,7 @@ mod tests {
             outputs: Vec::new(),
             typed: Typed::new(),
             terminal: Panel::new(TerminalConfig::default()),
+            terminal_revision: 0,
         };
         // The first key sends the session off in a task; the view falls back to
         // the frame it left behind.
@@ -458,6 +483,7 @@ mod tests {
             outputs: Vec::new(),
             typed: Typed::new(),
             terminal: Panel::new(TerminalConfig::default()),
+            terminal_revision: 0,
         };
         // Drawn from the session, and from the frame while it's away.
         let _ = window.view();

@@ -64,6 +64,10 @@ pub struct Session {
     pub(crate) process_events: Option<UnboundedReceiver<ProcessEvent>>,
     /// Parses the buffer for highlighting. `None` if tree-sitter couldn't start.
     syntax: Option<Syntax>,
+    /// Where grammars and highlight queries are found.
+    languages_dir: std::path::PathBuf,
+    /// The config's languages revision `syntax` was built from.
+    syntax_revision: u64,
 }
 
 /// Editor state before an action, to work out which events it caused.
@@ -76,8 +80,29 @@ struct Observed {
 }
 
 impl Session {
-    /// A session with the bundled plugins, and the user's plugins if asked.
+    /// A session with the bundled plugins and, if asked, the user's setup:
+    /// their config plugin (`config.wasm` in the config directory) and their
+    /// other plugins.
     pub async fn start(text: &str, user_plugins: bool) -> Self {
+        let config = match user_config_dir().filter(|_| user_plugins) {
+            Some(dir) => match std::fs::read(dir.join("config.wasm")) {
+                Ok(bytes) => Some(Ok(bytes)),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+                Err(error) => Some(Err(format!("can't read config.wasm: {error}"))),
+            },
+            None => None,
+        };
+        Self::start_with(text, user_plugins, config).await
+    }
+
+    /// A session with the bundled plugins and this config plugin, as if it
+    /// were the user's `config.wasm` (for tests).
+    #[cfg(test)]
+    pub async fn start_configured(text: &str, config: &[u8]) -> Self {
+        Self::start_with(text, false, Some(Ok(config.to_vec()))).await
+    }
+
+    async fn start_with(text: &str, user_plugins: bool, config: Option<Result<Vec<u8>, String>>) -> Self {
         let mut core = Core::new(TextEditor::new(text), APP_COMMANDS.to_vec());
         // Before plugins load, so their `init` can already start programs.
         let process_events = core.processes.connect();
@@ -86,17 +111,24 @@ impl Session {
         let cache = user_plugins.then(user_cache_dir).flatten().map(|dir| dir.join("plugins"));
         let mut plugins = PluginHost::new(cache);
         let mut errors = plugins.load_bundled(&mut core).await;
+        // The config plugin comes after the bundled plugins, so it can change
+        // what they set up, and before the user's others, so it can grant them
+        // permissions before they load.
+        match config {
+            Some(Ok(bytes)) => errors.extend(plugins.load_config(&bytes, &mut core).await.err()),
+            Some(Err(error)) => errors.push(error),
+            None => {}
+        }
         if user_plugins {
             errors.extend(plugins.load_user_plugins(&mut core).await);
         }
-        // User grammars come with user plugins: both are the user's setup.
-        let languages = match user_config_dir().filter(|_| user_plugins) {
-            Some(dir) => Languages::load(&dir).unwrap_or_else(|error| {
-                errors.push(error);
-                Languages::none()
-            }),
-            None => Languages::none(),
-        };
+        // Every plugin has had its chance to offer the chosen theme.
+        errors.extend(core.themes.problem());
+        // Grammars and queries are looked for in the user's config directory.
+        let languages_dir = user_config_dir().filter(|_| user_plugins).unwrap_or_default();
+        let settings = &core.settings;
+        let languages = Languages::new(languages_dir.clone(), settings.languages.clone(), &settings.syntax_colors);
+        let syntax_revision = settings.syntax_revision;
         let syntax = Syntax::new(languages)
             .inspect_err(|error| errors.push(error.clone()))
             .ok();
@@ -110,6 +142,8 @@ impl Session {
             terminal_request: None,
             process_events: Some(process_events),
             syntax,
+            languages_dir,
+            syntax_revision,
         };
         session.core.events.push_back(Event::Startup);
         session.follow_up().await;
@@ -133,9 +167,16 @@ impl Session {
     /// press, rather than as a reaction to something.
     pub async fn deliver(&mut self, events: Vec<External>) {
         for event in events {
-            // Clicks that move the keys are the host's alone.
+            // Clicks are the host's alone: moving the keys, or running a
+            // status bar segment's command as if it had been typed.
             if let External::Focus(panel) = event {
                 self.core.panels.set_focus(panel);
+                continue;
+            }
+            if let External::Run(command) = &event {
+                let before = self.observe();
+                self.run_command(command, None).await;
+                self.emit_changes(before);
                 continue;
             }
             // A program or panel whose plugin was disabled has no owner.
@@ -194,6 +235,17 @@ impl Session {
     /// Reparse after the key's edits (and pick a language if a plugin renamed
     /// the buffer). This runs in the session's task, so off the UI thread.
     fn update_syntax(&mut self) {
+        // The config plugin changed the languages or their colors: start
+        // again with the new ones.
+        let settings = &self.core.settings;
+        if settings.syntax_revision != self.syntax_revision {
+            self.syntax_revision = settings.syntax_revision;
+            let languages = Languages::new(self.languages_dir.clone(), settings.languages.clone(), &settings.syntax_colors);
+            match Syntax::new(languages) {
+                Ok(syntax) => self.syntax = Some(syntax),
+                Err(error) => self.report(error),
+            }
+        }
         let Some(syntax) = &mut self.syntax else {
             return;
         };

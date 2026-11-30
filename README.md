@@ -75,7 +75,7 @@ folder Arrow was started in can be written.
 ### The terminal
 
 `Ctrl-t` opens a terminal under the status bar, running your shell in the
-folder Arrow was started in. It's a real terminal, so prompts, colours, line
+folder Arrow was started in. It's a real terminal, so prompts, colors, line
 editing and full-screen programs work. While it has the keys, everything goes
 to the shell except two: `Ctrl-t` goes back to the editor with the terminal
 still showing, and `Alt-t` hides it. `Shift-PageUp` and `Shift-PageDown`
@@ -93,12 +93,10 @@ Arrow reads your setup from `%APPDATA%\arrow` on Windows, or
 
 ```
 arrow/
-  plugins/*.wasm                    your plugins, loaded at startup
-  languages.toml                    which grammar to use for which files
+  config.wasm                       your config plugin: all of your settings
+  plugins/*.wasm                    your other plugins, loaded at startup
   grammars/<grammar>.wasm           tree-sitter grammars
   queries/<language>/highlights.scm highlight queries
-  terminal.toml                     the terminal's shell and height
-  plugins.toml                      which programs each of your plugins may run
   state/terminal.log                the terminal's saved history (kept by Arrow)
 ```
 
@@ -106,13 +104,65 @@ Compiled plugins are cached separately, in `%LOCALAPPDATA%\arrow\cache` on
 Windows or `~/.cache/arrow` elsewhere, so Arrow starts in a few milliseconds
 after its first run. Deleting the cache is always safe; it's rebuilt as needed.
 
-`terminal.toml` is optional:
+### The config plugin
 
-```toml
-shell = "pwsh.exe"   # default: powershell.exe on Windows, $SHELL elsewhere
-args = ["-NoLogo"]
-rows = 12            # height in lines
+There are no configuration files. Your settings are a WebAssembly plugin,
+`config.wasm`, which Arrow loads after its bundled plugins and before your
+others. It's an ordinary plugin (it can bind keys, add commands and react to
+events) that may also use the `config` interface, which no other plugin can:
+
+| function | what it sets |
+|---|---|
+| `use-theme(name)` | which theme Arrow draws with (see [Themes](#themes)) |
+| `add-language(language)` | which grammar highlights which file extensions |
+| `set-terminal(settings)` | the terminal's shell, its arguments and its height |
+| `set-status-layout(left, right, hide)` | how the status bar is arranged |
+| `allow-programs(plugin, programs)` | which programs one of your plugins may run |
+
+The config plugin can call these functions at any time, not only at startup,
+and Arrow applies the change straight away.
+
+[`plugins/config-example`](plugins/config-example) uses every one of them.
+Copy it, change what you like, and install it:
+
+```sh
+cargo build --release --target wasm32-wasip2 -p config-example
+copy target\wasm32-wasip2\release\config_example.wasm %APPDATA%\arrow\config.wasm
 ```
+
+### Themes
+
+Every color Arrow draws comes from a theme, and themes come from plugins.
+Any plugin can offer one with the `themes` interface; your config plugin
+chooses which is used with `config.use-theme`. The bundled themes plugin
+offers:
+
+- [Rosé Pine](https://rosepinetheme.com): `rose-pine`, `rose-pine-moon` and
+  `rose-pine-dawn` (light, and the default);
+- [Catppuccin](https://catppuccin.com/palette): `catppuccin-latte`,
+  `catppuccin-frappe`, `catppuccin-macchiato` and `catppuccin-mocha`.
+
+A theme has a name, colors by slot (`editor.dot`, `status.normal`,
+`terminal.ansi-1`, ...; `themes.color-slots()` lists them all), and colors
+by tree-sitter capture (`keyword`; `function.method` falls back to
+`function`). It can start from another theme, so changing a few colors
+doesn't mean copying the rest:
+
+```rust
+themes::add_theme(&Theme {
+    name: "my-dawn".to_string(),
+    base: Some("rose-pine-dawn".to_string()),
+    colors: vec![("editor.dot".to_string(), Rgb { r: 0x90, g: 0x7a, b: 0xa9 })],
+    syntax: vec![("comment".to_string(), Rgb { r: 0x79, g: 0x75, b: 0x93 })],
+})?;
+config::use_theme("my-dawn")?;
+```
+
+A theme plugin of your own goes in `plugins/` like any other; the config
+plugin can choose its theme by name even though it loads first.
+[`plugins/themes`](plugins/themes) is the one to copy. Anything a theme
+leaves out keeps Arrow's own default (Rosé Pine Dawn), and a theme nobody
+offers is reported in the status bar at startup.
 
 ### Syntax highlighting
 
@@ -125,18 +175,18 @@ CLI, and copy the repository's `queries/highlights.scm` alongside it:
 tree-sitter build --wasm -o rust.wasm
 ```
 
-Then list the language in `languages.toml`:
+Then add the language in your config plugin:
 
-```toml
-[[language]]
-name = "rust"
-extensions = ["rs"]
-# grammar = "rust"                            (default: the name)
-# highlights = "queries/rust/highlights.scm"  (default)
-
-[theme]
-keyword = "#c678dd"   # by capture name; "function.method" falls back to "function"
+```rust
+config::add_language(&Language {
+    name: "rust".to_string(),
+    extensions: vec!["rs".to_string()],
+    grammar: None,     // default: grammars/<name>.wasm
+    highlights: None,  // default: queries/<name>/highlights.scm
+})?;
 ```
+
+The colors come from the theme in use (see [Themes](#themes)).
 
 The language follows the buffer's file extension, and the tree is updated
 incrementally as you edit.
@@ -158,7 +208,8 @@ A plugin is a WebAssembly component for the `plugin` world in
   else, in a panel: they can be focused, clicked and closed the same way);
 - run programs and talk to them through their standard input and output, if
   the user allows it (see below);
-- show UI of their own in panels beside or below the editor (see below).
+- show UI of their own in panels beside or below the editor (see below);
+- add segments to the status bar (see below).
 
 The easiest way to write one is Rust with
 [`wit-bindgen`](https://github.com/bytecodealliance/wit-bindgen), as the
@@ -181,7 +232,7 @@ of the window, showing either widgets or a buffer's text. The widgets are:
 - columns, which can be framed as code, a quote or a card;
 - rows, buttons, one-line text inputs, dividers and spacers.
 
-Arrow draws the panel in its own colours, and plugins don't draw anything
+Arrow draws the panel in its own colors, and plugins don't draw anything
 themselves. Because WIT can't describe a tree directly, a panel's widgets are
 a flat list in which each names its parent column or row. What the user does
 comes back as `ui` events, sent only to the plugin that owns the panel:
@@ -200,6 +251,39 @@ it becoming the current buffer.
 current Markdown buffer rendered, keeps it up to date as you type and switch
 buffers, and opens linked files when you click their links.
 
+### The status bar
+
+Arrow draws the status bar itself, in the style of Powerline: colored blocks
+joined by arrows, with the mode, git branch and file on the left and the
+selections and cursor position on the right. It keeps the parts that change with every
+key: the message, the file name with `[+]` for unsaved changes, the cursor's
+position, the selections and the mode. Plugins add segments of their own with
+the `status` interface, for things that change now and then: the bundled git
+plugin shows the current branch, and clicking it lists the changed files.
+Each segment has:
+
+- styled text;
+- a side (left or right);
+- a priority: higher priority sits nearer the edge, and stays longest when
+  the window is too narrow for every segment;
+- optionally, a buffer, so it only shows while that buffer is current;
+- optionally, a command to run when it's clicked.
+
+Your config plugin can rearrange the bar with `set-status-layout`, naming
+segments by id. The host's are `message`, `file`, `position`, `selections`
+and `mode`; plugins' are `<plugin>.<id>`, such as `git.branch`.
+
+```rust
+config::set_status_layout(
+    &["mode".into()],                           // from the left edge
+    &["git.branch".into(), "position".into()],  // ending at the right edge
+    &["selections".into()],                     // hidden
+)?;
+```
+
+Listed segments go where you put them, and are the last to be dropped when
+space is short. The rest keep their plugin's side and priority.
+
 ### Running programs
 
 The `process` interface lets a plugin start a program, such as a proof
@@ -209,11 +293,12 @@ output. `spawn` returns an id straight away. The output then arrives as
 plugin that started the program. Writing never blocks the editor.
 
 Because running a program reaches outside the sandbox, a plugin may only start
-the programs you allow, in `plugins.toml` in the config folder:
+the programs your config plugin allows:
 
-```toml
-[plugins.proof]          # the plugin's file name, without .wasm
-run = ["coqtop"]         # programs it may start; ["*"] allows any
+```rust
+// The plugin's file name without .wasm, then the programs it may start
+// (["*"] allows any).
+config::allow_programs("proof", &["coqtop".to_string()])?;
 ```
 
 A bare name like `coqtop` allows that program as found on your PATH, and only

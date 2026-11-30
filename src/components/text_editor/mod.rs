@@ -5,14 +5,15 @@
 
 mod editor;
 
+use crate::theme;
 use std::cell::Cell;
 
 use std::f32::consts::FRAC_PI_2;
 
 use iced::gradient::{self, Gradient};
 use iced::widget::text::{LineHeight, Span, Wrapping};
-use iced::widget::{Column, column, container, responsive, rich_text, row, span, text};
-use iced::{Center, Color, Element, Fill, Font, Radians, Size};
+use iced::widget::{Column, container, responsive, rich_text, row, span, text};
+use iced::{Color, Element, Fill, Font, Radians, Size};
 
 pub use editor::{Editor, Selection};
 
@@ -23,20 +24,8 @@ const FONT_SIZE: f32 = 15.0;
 const LINE_HEIGHT: f32 = 20.0;
 const PADDING: f32 = 10.0;
 
-const BACKGROUND: Color = Color::from_rgb8(30, 31, 40);
-const TEXT: Color = Color::from_rgb8(220, 220, 225);
-const GUTTER: Color = Color::from_rgb8(95, 98, 115);
-/// Every dot is drawn the same way, cursor and selection alike.
-const DOT: Color = Color::from_rgb8(255, 196, 92);
-/// Colour of the insert-mode bars.
-const INSERT_DOT: Color = Color::from_rgb8(120, 200, 255);
 /// Width of an insert-mode bar, as a fraction of one character.
 const BAR_WIDTH: f32 = 0.2;
-const DOT_TEXT: Color = Color::from_rgb8(30, 31, 40);
-const MODELINE: Color = Color::from_rgb8(44, 46, 58);
-const MODELINE_TEXT: Color = Color::from_rgb8(170, 172, 185);
-const NORMAL_BADGE: Color = Color::from_rgb8(120, 200, 140);
-const INSERT_BADGE: Color = Color::from_rgb8(120, 200, 255);
 
 /// A modal, selection-first text editor modelled on Kakoune. Cheap to clone.
 #[derive(Clone)]
@@ -44,7 +33,7 @@ pub struct TextEditor {
     editor: Editor,
     /// First visible line. Adjusted while drawing to keep the cursor in view.
     top_line: Cell<usize>,
-    /// Colours the text, if the buffer has a language. Kept in step with the
+    /// Colors the text, if the buffer has a language. Kept in step with the
     /// text by the session's syntax tree.
     highlighter: Option<Highlighter>,
 }
@@ -102,12 +91,12 @@ impl TextEditor {
             .height(Fill)
             .clip(true)
             .style(|_| container::Style {
-                background: Some(BACKGROUND.into()),
-                text_color: Some(TEXT),
+                background: Some(theme::palette().editor_background.into()),
+                text_color: Some(theme::palette().editor_text),
                 ..Default::default()
             });
 
-        column![buffer, self.view_modeline()].into()
+        buffer.into()
     }
 
     /// Draw only the lines that fit, scrolled so the cursor is visible.
@@ -126,7 +115,7 @@ impl TextEditor {
 
         let gutter_width = line_count.to_string().len();
         let bottom = line_count.min(top + rows);
-        // Colours for the visible lines only, newlines included.
+        // Colors for the visible lines only, newlines included.
         let first = self.editor.line_start(top);
         let shown = first..(self.editor.line_end(bottom - 1) + 1).min(self.editor.len());
         let colors = match &self.highlighter {
@@ -140,7 +129,7 @@ impl TextEditor {
                 .font(Font::MONOSPACE)
                 .size(FONT_SIZE)
                 .line_height(line_height())
-                .color(if n == cursor_line { TEXT } else { GUTTER });
+                .color(if n == cursor_line { theme::palette().editor_text } else { theme::palette().editor_gutter });
             let color = |i: usize| colors.get(i - first).copied().flatten();
             let content = rich_text(self.line_spans(start, end, color))
                 .font(Font::MONOSPACE)
@@ -155,7 +144,7 @@ impl TextEditor {
 
     /// Spans for one line (`start..=end`, where `end` is its newline), with every
     /// character a dot covers drawn the same way, and the rest in its syntax
-    /// colour (`color`, by character index).
+    /// color (`color`, by character index).
     fn line_spans(
         &self,
         start: usize,
@@ -218,63 +207,14 @@ impl TextEditor {
         spans
     }
 
-    fn view_modeline<'a, Message: 'a>(&'a self) -> Element<'a, Message> {
-        let (line, column) = self.editor.cursor_position();
-        // Key hints and plugin messages both arrive as the editor's message.
-        let status = self.editor.message().unwrap_or_default().to_string();
-        let mode_name = self.editor.mode().to_uppercase();
-        let badge = if self.editor.inserting() {
-            INSERT_BADGE
-        } else {
-            NORMAL_BADGE
-        };
-
-        let label = |content: String| text(content).font(Font::MONOSPACE).size(13);
-
-        container(
-            row![
-                label(status).width(Fill),
-                label(format!(
-                    "{}{} {}:{}",
-                    self.editor.name(),
-                    // Unsaved changes, as in Vim.
-                    if self.editor.is_modified() { " [+]" } else { "" },
-                    line + 1,
-                    column + 1
-                )),
-                label(match self.editor.dots().len() {
-                    1 => format!("{} sel", self.editor.selection().len()),
-                    dots => format!("{dots} dots · {} sel", self.editor.selection().len()),
-                }),
-                container(label(mode_name).color(BACKGROUND))
-                    .padding([0.0, 6.0])
-                    .style(move |_| container::Style {
-                        background: Some(badge.into()),
-                        ..Default::default()
-                    }),
-            ]
-            .spacing(12)
-            .align_y(Center),
-        )
-        .padding([4.0, 8.0])
-        .width(Fill)
-        // A long message mustn't run on past the editor either.
-        .clip(true)
-        .style(|_| container::Style {
-            background: Some(MODELINE.into()),
-            text_color: Some(MODELINE_TEXT),
-            ..Default::default()
-        })
-        .into()
-    }
 }
 
 fn line_height() -> LineHeight {
     LineHeight::Absolute(LINE_HEIGHT.into())
 }
 
-/// A span in a style, with its syntax colour if it has one. Text under a dot is
-/// always drawn in the dot's text colour, so it stays readable.
+/// A span in a style, with its syntax color if it has one. Text under a dot is
+/// always drawn in the dot's text color, so it stays readable.
 fn styled_span(content: String, (style, color): (Style, Option<Color>)) -> Span<'static, (), Font> {
     let span = match color {
         Some(color) => span(content).color(color),
@@ -282,7 +222,7 @@ fn styled_span(content: String, (style, color): (Style, Option<Color>)) -> Span<
     };
     match style {
         Style::Plain => span,
-        Style::Dot => span.background(DOT).color(DOT_TEXT),
+        Style::Dot => span.background(theme::palette().editor_dot).color(theme::palette().editor_dot_text),
         Style::Bar => span.background(bar()),
     }
 }
@@ -295,13 +235,13 @@ fn bar() -> Gradient {
     // stops a hundredth apart.
     let clear = Color {
         a: 0.0,
-        ..INSERT_DOT
+        ..theme::palette().editor_insert_dot
     };
     Gradient::Linear(
         // A quarter turn points the gradient from left to right.
         gradient::Linear::new(Radians(FRAC_PI_2))
-            .add_stop(0.0, INSERT_DOT)
-            .add_stop(BAR_WIDTH, INSERT_DOT)
+            .add_stop(0.0, theme::palette().editor_insert_dot)
+            .add_stop(BAR_WIDTH, theme::palette().editor_insert_dot)
             .add_stop(BAR_WIDTH + 0.01, clear)
             .add_stop(1.0, clear),
     )

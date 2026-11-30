@@ -5,7 +5,7 @@ use super::*;
 use crate::components::keys::{self, KeyPress};
 use crate::components::menu;
 use crate::components::text_editor::Selection;
-use crate::syntax::{Languages, Syntax};
+use crate::syntax::Syntax;
 
 /// The tests play the window's part: they drive the session's futures to
 /// completion, one key at a time.
@@ -78,8 +78,7 @@ fn menu_item(app: &App, label: &str) -> menu::MenuItem {
 #[test]
 fn files_opened_from_the_file_manager_are_highlighted() {
     let mut app = app("");
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/syntax");
-    app.syntax = Some(Syntax::new(Languages::load(&fixtures).unwrap()).unwrap());
+    app.syntax = Some(Syntax::new(crate::syntax::fixture_languages()).unwrap());
     type_keys(&mut app, "<space>f");
     for value in ["tests", "tests/fixtures", "tests/fixtures/syntax"] {
         highlight(&mut app, value);
@@ -95,8 +94,7 @@ fn files_opened_from_the_file_manager_are_highlighted() {
 #[test]
 fn the_syntax_tree_follows_edits_made_through_plugins() {
     let mut app = app("let a = 1;\nlet b = 2;\n");
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/syntax");
-    app.syntax = Some(Syntax::new(Languages::load(&fixtures).unwrap()).unwrap());
+    app.syntax = Some(Syntax::new(crate::syntax::fixture_languages()).unwrap());
     app.core.editor.editor_mut().set_name("example.demo".into());
     // The first key picks the language; then edits at two dots, in insert
     // mode, in one batch the way the window sends them.
@@ -780,11 +778,108 @@ fn panels_take_the_keys_scroll_and_close() {
     block_on(app.deliver(vec![External::Focus(Some(9999))]));
     assert_eq!(app.core.panels.focused_id(), None);
 
-    // The close button works the same way.
+    // A `closed` event (what q sends) works the same way from anywhere.
     ui(&mut app, reopened, UiAction::Closed);
     assert_eq!(app.core.panels.iter().count(), 0);
     type_keys(&mut app, "<space>m");
     assert_eq!(app.core.panels.iter().count(), 1);
+}
+
+// ----- The config plugin -----
+
+/// `plugins/config-example`, built by `build.rs`.
+const EXAMPLE_CONFIG: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/config_example.wasm"));
+
+#[test]
+fn the_bundled_themes_are_rose_pine_and_catppuccin() {
+    let app = block_on(Session::start("", false));
+    let names: Vec<_> = app.core.themes.names().collect();
+    assert_eq!(
+        names,
+        [
+            "catppuccin-frappe",
+            "catppuccin-latte",
+            "catppuccin-macchiato",
+            "catppuccin-mocha",
+            "rose-pine",
+            "rose-pine-dawn",
+            "rose-pine-moon",
+        ]
+    );
+    // Rosé Pine Dawn is the default, and sets every slot just as the host's
+    // own defaults (shown while plugins load) do, syntax included.
+    assert_eq!(app.core.themes.palette(), crate::theme::Palette::DEFAULT);
+    assert_eq!(app.core.themes.problem(), None);
+    let defaults = crate::syntax::default_syntax_colors();
+    assert_eq!(app.core.settings.syntax_colors.len(), defaults.len());
+    for (capture, color) in &app.core.settings.syntax_colors {
+        assert_eq!(defaults.get(capture), Some(color), "{capture}");
+    }
+}
+
+#[test]
+fn the_config_plugin_sets_everything() {
+    let mut app = block_on(Session::start_configured("", EXAMPLE_CONFIG));
+    assert!(app.core.config_plugin.is_some());
+    assert!(message(&app).starts_with("text-tools loaded"), "no errors: {}", message(&app));
+
+    // Rosé Pine Dawn, and a theme of its own on offer.
+    assert_eq!(app.core.themes.palette().editor_background, iced::Color::from_rgb8(0xfa, 0xf4, 0xed));
+    assert!(app.core.themes.names().any(|name| name == "my-dawn"));
+    // Languages.
+    let settings = &app.core.settings;
+    assert_eq!(settings.languages[0].name, "rust");
+    assert_eq!(settings.languages[0].extensions, ["rs"]);
+    // The terminal.
+    assert_eq!(settings.terminal.rows, 14);
+    assert!(settings.terminal_revision > 0);
+    // The status bar.
+    assert_eq!(app.core.status.layout.left, ["mode", "git.branch", "file"]);
+    // Permissions, for a plugin that isn't loaded yet.
+    assert!(settings.permissions["proof"].allows("coqtop"));
+    // Key bindings, made after the bundled plugins'.
+    type_keys(&mut app, "<c-p>");
+    assert!(app.core.panels.menu().is_some(), "Ctrl-p opens the command menu");
+}
+
+// ----- The status bar -----
+
+#[test]
+fn the_git_plugin_shows_the_branch_and_clicking_it_runs_git_status() {
+    let Ok(output) = std::process::Command::new("git").args(["rev-parse", "--abbrev-ref", "HEAD"]).output()
+    else {
+        eprintln!("git isn't installed; skipping");
+        return;
+    };
+    let branch = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let mut app = app("");
+    // The plugin asked git at startup; its answer arrives as output.
+    assert!(deliver_until(&mut app, |app| app.core.status.get("git.branch").is_some()));
+    let segment = &app.core.status.get("git.branch").unwrap().spec;
+    assert!(segment.text[0].text.ends_with(&branch), "{:?} for {branch}", segment.text[0].text);
+    assert_eq!(segment.on_click.as_deref(), Some("git-status"));
+
+    // A click runs its command, as if typed.
+    block_on(app.deliver(vec![External::Run("git-status".into())]));
+    assert_eq!(message(&app), "git status…");
+}
+
+#[test]
+fn a_disabled_plugins_segments_go_with_it() {
+    use crate::plugins::{Segment, Side};
+    let mut app = app("");
+    let segment = Segment {
+        id: "count".into(),
+        text: Vec::new(),
+        side: Side::Left,
+        priority: 0,
+        buffer: None,
+        on_click: None,
+    };
+    app.core.status.set(1, "text-tools", segment).unwrap();
+    assert!(app.core.status.get("text-tools.count").is_some());
+    app.core.status.remove_all_of(1);
+    assert!(app.core.status.get("text-tools.count").is_none());
 }
 
 // ----- The terminal (owned by the window; the session only asks for it) -----
@@ -898,8 +993,7 @@ fn buffers_with_unsaved_changes_need_discarding_to_close() {
 #[test]
 fn each_buffer_keeps_its_own_highlighting() {
     let mut app = app("scratch");
-    let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/syntax");
-    app.syntax = Some(Syntax::new(Languages::load(&fixtures).unwrap()).unwrap());
+    app.syntax = Some(Syntax::new(crate::syntax::fixture_languages()).unwrap());
     run(&mut app, "open-file", "tests/fixtures/syntax/example.demo");
     let demo = app.core.buffer_id;
     assert!(app.core.editor.highlighter().is_some());

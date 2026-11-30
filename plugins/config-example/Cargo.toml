@@ -1,0 +1,12 @@
+[package]
+name = "config-example"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "An example config plugin for Arrow: copy it, change it, and install it as config.wasm."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.63.0"

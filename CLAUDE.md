@@ -5,8 +5,9 @@ draws it; **all editing behaviour comes from WebAssembly component plugins**
 (wasmtime), including the built-in modes, motions, undo and key bindings.
 
 `README.md` is the user-facing guide. It covers the key bindings, the config
-folder (`languages.toml`, grammars, queries) and what plugins can do. Update it
-when you change a default binding, the config format or the plugin API.
+folder (`config.wasm`, grammars, queries), the config plugin and what plugins
+can do. Update it when you change a default binding, the `config` interface
+or the plugin API.
 
 ## Build and test
 
@@ -41,19 +42,25 @@ src/
                          keys.rs (keys → xterm bytes), view.rs, config.rs
   session/tests.rs       end-to-end tests through the bundled plugins
   config.rs              user config dir (%APPDATA%\arrow, ~/.config/arrow)
+  theme.rs               every color the host draws, as named slots
+  plugins/themes.rs      themes plugins offer, the chosen one, resolving
+  plugins/settings.rs    what the config plugin set (languages, terminal,
+                         permissions), on `Core::settings`
   plugins/mod.rs         loading/calling plugins, Core (state lent to plugins)
   plugins/host_api.rs    host implementations of the WIT interfaces
   plugins/registry.rs    modes, commands, key bindings, subscriptions
   plugins/buffers.rs     multiple buffers on Core (open/switch/close/list)
   plugins/snapshots.rs   undo snapshots on Core (rope clones, by id)
+  plugins/status.rs      plugins' status bar segments, their layout
   plugins/compile_cache.rs  compiled plugins saved between runs
   plugins/panels.rs      panels plugins open (`panels` interface), focus,
                          UiEvent
   plugins/processes.rs   programs plugins run (`process` interface),
-                         `Programs` permissions, `plugins.toml`
-  syntax/                tree-sitter: config.rs (languages.toml, theme),
-                         highlight.rs (colours for visible text), mod.rs (parsing)
+                         `Programs` permissions
+  syntax/                tree-sitter: config.rs (languages, capture colors),
+                         highlight.rs (colors for visible text), mod.rs (parsing)
   components/panel.rs    drawing a panel: flat widget list → tree → iced
+  components/status_bar.rs  the status bar: host + plugin segments, `arrange`
   components/            widgets: text_editor/ (Editor storage + view),
                          menu.rs, tree_menu.rs, keys.rs (Kakoune key notation)
 plugins/
@@ -62,6 +69,9 @@ plugins/
   files/                 ranger-style file manager, buffer list and switching
   git/                   `git status` menu: the example user of the process API
   markdown/              live Markdown preview: the example user of panels
+  themes/                Rosé Pine and Catppuccin, through the themes API
+  config-example/        an example config plugin (built, not bundled; tests
+                         load it)
 tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
 ```
 
@@ -105,8 +115,10 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
   plugin undo history (`follow_buffer`) and its own syntax tree (`Syntax`
   keyed by `BufferId`). The yank register is shared.
 - **Syntax:** user grammars are `.wasm` files in `<config>/grammars/`, chosen
-  by `<config>/languages.toml` from the buffer name's extension. Queries are
-  in `<config>/queries/<lang>/highlights.scm`. Each batch's edits are reparsed
+  by the config plugin's `add-language` from the buffer name's extension.
+  Queries are in `<config>/queries/<lang>/highlights.scm`. When the config
+  changes languages or capture colors (`Settings::syntax_revision`),
+  `update_syntax` rebuilds `Syntax`. Each batch's edits are reparsed
   incrementally in `Session::update_syntax`; only visible lines are
   highlighted. tree-sitter brings its own wasmtime (48), separate from the
   plugin engine (50).
@@ -165,8 +177,39 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
   - **Bundled plugins** get theirs from `BUNDLED` in `src/plugins/mod.rs`. The
     git plugin may run `git`.
   - **User plugins** (`<config>/plugins/*.wasm`) never read files, and run only
-    what `<config>/plugins.toml` lists for them. A bare name there allows only
-    that bare name, resolved on the PATH; a path allows only that exact path.
+    what the config plugin allows them (`config.allow-programs`). A bare name
+    allows only that bare name, resolved on the PATH; a path allows only that
+    exact path. `PluginHost::apply_permissions` runs after every plugin call,
+    so a grant takes effect straight away.
+- **Configuration is a plugin, not files.** There are no TOML files.
+  - **Loading:** `<config>/config.wasm` loads after the bundled plugins (so
+    it can rebind their keys) and before the user's others (so its
+    permissions apply to them). `PluginHost::load_config` records its index
+    in `Core::config_plugin`.
+  - **The `config` interface** is open to every plugin in the WIT, but
+    `HostState::config_core` refuses anyone but the config plugin.
+  - **Where settings go:** languages, terminal settings and permissions go
+    on `Core::settings`, each with a revision counter that the
+    session (syntax) or `App` (terminal) compares to apply changes. The
+    status layout goes straight on `Core::status.layout`.
+  - **Colors** are drawn from `src/theme.rs`: a global `Palette` of named
+    slots (`palette!` macro), read with `theme::palette()` when drawing.
+    Drawing code must not hard-code colors; add a slot instead (and give it
+    a color in each family in `plugins/themes`). The palette's defaults are
+    Rosé Pine Dawn, the default theme, shown while plugins load (as are the
+    syntax defaults in `syntax/config.rs`); a test checks the bundled Dawn
+    theme matches them.
+  - **Themes** come from plugins (`themes` interface, any plugin) and are
+    kept on `Core::themes` (`src/plugins/themes.rs`) with their owner; only
+    the owner replaces one, and a disabled plugin's go. The config plugin
+    only chooses one by name (`config.use-theme`, default
+    `rose-pine-dawn`), which may be offered later; `Session::start_with`
+    reports it if nothing offered it. A theme can have a `base`, resolved
+    bottom-up over the defaults. `Themes::apply` runs after every plugin
+    call: on a change it `theme::replace`s the palette and puts the capture
+    colors in `Settings::syntax_colors` (bumping `syntax_revision`).
+  - **Tests** use `Session::start_configured(text, EXAMPLE_CONFIG)` with the
+    example config built by `build.rs`.
 - **Panels** (`src/plugins/panels.rs`, drawn by `src/components/panel.rs`):
   - **Where state lives:** panels are on `Core::panels`, because plugins
     change them during calls. Only the owner can change or close one; a
@@ -216,6 +259,29 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
     tasks on `panel::scroll_id`.
   - **Panel sizes are a `u8` percentage, not a float:** the core plugin
     derives `Eq` on every WIT type, and floats can't be `Eq`.
+- **The status bar** (`src/components/status_bar.rs`, `src/plugins/status.rs`):
+  - **Drawing:** it's drawn by `App` (`editor_area`), not by the text editor
+    widget, because it needs `Core` data. The `Frame` snapshot carries the
+    status data and the buffer id.
+  - **The host's segments** (`message`, `file`, `position`, `selections`,
+    `mode`) are computed from the `Editor` on every draw.
+  - **Plugins' segments** live in `Core::status`, filed as `<plugin>.<id>`.
+    Only the owner can replace or remove one; a disabled plugin's are removed.
+    There are at most 16 per plugin.
+  - **Placement** is decided by `arrange`, a pure function that's easy to
+    test. It applies the hide list, then sides; listed segments sit at the
+    edge in listed order, the rest further in by priority (higher nearer the
+    edge). It then drops the lowest priority (listed ones last) until the
+    estimated widths fit. The message isn't measured: it takes what's left
+    and is cut off.
+  - **Look:** Powerline-style blocks, colored by distance from the edge
+    (`shades`; the mode keeps its badge color). The arrows between blocks
+    are drawn as canvas triangles (`Arrow`, which needs iced's `canvas`
+    feature), not Powerline font glyphs, so they work in any font. Default
+    layout: mode 100 and file 85 on the left (the git plugin's branch is 90,
+    between them); position 90 and selections 60 on the right.
+  - **Clicks** on a segment become `Layout::Run`, then `Message::Run`, then
+    `External::Run`, and `Session::deliver` runs the command as if typed.
 - **Programs plugins run** (`src/plugins/processes.rs`):
   - **Threads:** each program has stdout and stderr reader threads, a
     supervisor that sends `Exited` after both readers finish, and a stdin

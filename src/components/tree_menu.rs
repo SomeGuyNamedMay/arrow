@@ -11,6 +11,7 @@
 //! Keys: `j`/`k` or arrows to move, `h` to go up a level, `l` or Enter to enter a
 //! branch or choose a leaf, `g`/`G` for top and bottom, Escape or `q` to close.
 
+use crate::theme;
 use std::collections::{HashMap, HashSet};
 
 use iced::widget::text::{LineHeight, Wrapping};
@@ -24,13 +25,6 @@ const ROWS: usize = 10;
 const FONT_SIZE: f32 = 14.0;
 const LINE_HEIGHT: f32 = 20.0;
 
-const BACKGROUND: Color = Color::from_rgb8(24, 25, 32);
-const TEXT: Color = Color::from_rgb8(220, 220, 225);
-const DIM: Color = Color::from_rgb8(120, 123, 140);
-const BRANCH: Color = Color::from_rgb8(120, 200, 255);
-const HEADER: Color = Color::from_rgb8(120, 200, 140);
-const SELECTED_ROW: Color = Color::from_rgb8(50, 56, 82);
-const PARENT_ROW: Color = Color::from_rgb8(38, 41, 56);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TreeNode {
@@ -262,9 +256,9 @@ impl TreeMenu {
         let cursor = self.cursor(&self.level);
         let position = if children.is_empty() { 0 } else { cursor + 1 };
         let header = row![
-            label(format!("{} ", self.title), HEADER),
-            label(self.path(), TEXT).width(Fill),
-            label(format!("{position}/{}", children.len()), DIM),
+            label(format!("{} ", self.title), theme::palette().tree_header),
+            label(self.path(), theme::palette().tree_text).width(Fill),
+            label(format!("{position}/{}", children.len()), theme::palette().tree_dim),
         ];
 
         // Parent level, with the current level highlighted in it.
@@ -273,12 +267,12 @@ impl TreeMenu {
                 let parent = self.node(value).and_then(|node| node.parent.clone());
                 let siblings = self.level_children(&parent);
                 let here = siblings.iter().position(|&i| self.nodes[i].value == *value);
-                self.list(siblings, here, PARENT_ROW)
+                self.list(siblings, here, theme::palette().tree_parent_row)
             }
-            None => self.list(&[], None, PARENT_ROW),
+            None => self.list(&[], None, theme::palette().tree_parent_row),
         };
 
-        let current_column = self.list(children, Some(cursor), SELECTED_ROW);
+        let current_column = self.list(children, Some(cursor), theme::palette().tree_selected_row);
 
         // Preview: a branch's children, or a leaf's detail.
         let preview_column: Element<'a, Message> = match self.highlighted() {
@@ -290,19 +284,19 @@ impl TreeMenu {
                     } else {
                         "…"
                     };
-                    fixed_column(vec![label(note.to_string(), DIM).into()])
+                    fixed_column(vec![label(note.to_string(), theme::palette().tree_dim).into()])
                 } else {
-                    self.list(self.level_children(&level), None, SELECTED_ROW)
+                    self.list(self.level_children(&level), None, theme::palette().tree_selected_row)
                 }
             }
             Some(node) => fixed_column(
                 node.detail
                     .lines()
                     .take(ROWS)
-                    .map(|line| label(line.to_string(), DIM).into())
+                    .map(|line| label(line.to_string(), theme::palette().tree_dim).into())
                     .collect(),
             ),
-            None => fixed_column(vec![label("empty".to_string(), DIM).into()]),
+            None => fixed_column(vec![label("empty".to_string(), theme::palette().tree_dim).into()]),
         };
 
         container(column![
@@ -317,8 +311,8 @@ impl TreeMenu {
         .padding([4.0, 8.0])
         .width(Fill)
         .style(|_| container::Style {
-            background: Some(BACKGROUND.into()),
-            text_color: Some(TEXT),
+            background: Some(theme::palette().tree_background.into()),
+            text_color: Some(theme::palette().tree_text),
             ..Default::default()
         })
         .into()
@@ -339,11 +333,11 @@ impl TreeMenu {
             .take(ROWS)
             .map(|(i, &node)| {
                 let node = &self.nodes[node];
-                let color = if node.branch { BRANCH } else { TEXT };
+                let color = if node.branch { theme::palette().tree_branch } else { theme::palette().tree_text };
                 let highlighted = highlight == Some(i);
                 container(row![
                     label(node.label.clone(), color).width(Fill),
-                    label(node.annotation.clone(), DIM),
+                    label(node.annotation.clone(), theme::palette().tree_dim),
                 ])
                 .width(Fill)
                 .padding([0.0, 4.0])

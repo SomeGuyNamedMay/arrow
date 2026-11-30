@@ -1,7 +1,7 @@
 //! A scratchpad terminal: a real shell in a panel under the status bar.
 //!
 //! The shell runs in a pseudo-terminal (`portable-pty`: ConPTY on Windows, a
-//! pty elsewhere), so prompts, colours, line editing and full-screen programs
+//! pty elsewhere), so prompts, colors, line editing and full-screen programs
 //! work. Its output is turned into a grid of styled cells by `vt100`, and
 //! drawn by [`view`].
 //!
@@ -12,7 +12,7 @@
 //! replayed when the terminal next starts, so the history survives a restart
 //! too, although the shell itself is a new one.
 //!
-//! - [`config`]: `terminal.toml`.
+//! - [`config`]: its settings (shell, height), from the config plugin.
 //! - [`keys`]: key presses as terminal bytes.
 //! - [`panel`]: showing, hiding and focusing it, for the window.
 //! - [`view`]: drawing the screen.
@@ -40,7 +40,7 @@ const SCROLLBACK: usize = 5000;
 /// Most of the transcript kept between runs.
 const TRANSCRIPT_LIMIT: usize = 256 * 1024;
 /// Shown after a replayed transcript. It first leaves the alternate screen and
-/// resets colours, in case the transcript ended inside a full-screen program.
+/// resets colors, in case the transcript ended inside a full-screen program.
 const RESTORED: &[u8] = b"\x1b[?1049l\x1b[0m\r\n\x1b[2m--- restored from the last session ---\x1b[0m\r\n";
 
 /// What the shell's threads report.

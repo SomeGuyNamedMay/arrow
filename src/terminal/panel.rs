@@ -40,6 +40,15 @@ impl Panel {
         }
     }
 
+    /// New settings from the config plugin. The height applies at once; the
+    /// shell, to the next one started. The transcript path stays the host's.
+    pub fn set_config(&mut self, config: TerminalConfig) {
+        let transcript = self.config.transcript.take();
+        self.config = TerminalConfig { transcript, ..config };
+        let (_, cols) = self.measured.get();
+        self.measured.set((self.config.rows, cols));
+    }
+
     pub fn focused(&self) -> bool {
         self.shown && self.focused
     }

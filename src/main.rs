@@ -8,6 +8,7 @@
 //! - [`syntax`]: tree-sitter highlighting with grammars the user adds.
 //! - [`components`]: the widgets: text editor, menu and tree menu.
 //! - [`terminal`]: the scratchpad terminal under the status bar.
+//! - [`theme`]: every color, by name, for the config plugin to set.
 //! - [`config`]: where the user's plugins, grammars and settings live.
 
 mod app;
@@ -17,6 +18,7 @@ mod plugins;
 mod session;
 mod syntax;
 mod terminal;
+mod theme;
 
 use app::App;
 

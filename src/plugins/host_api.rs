@@ -8,7 +8,8 @@ use super::registry::PluginCommand;
 use super::panels::{Content, tree_node};
 use super::processes::Spawn;
 use super::{
-    Core, EventKind, Programs, host_editor, host_panels, host_process, host_registry, host_ui, types,
+    Core, EventKind, Programs, host_config, host_editor, host_panels, host_process, host_registry,
+    host_status, host_themes, host_ui, types,
 };
 use crate::components::text_editor::Selection;
 
@@ -346,5 +347,161 @@ impl host_panels::Host for HostState {
     fn close_panel(&mut self, panel: u32) {
         let plugin = self.plugin;
         self.core().panels.close(plugin, panel);
+    }
+}
+
+impl host_status::Host for HostState {
+    fn set_segment(&mut self, segment: super::Segment) {
+        let plugin = self.plugin;
+        let core = self.core();
+        let name = core.registry.plugin_name(plugin).to_string();
+        if let Err(error) = core.status.set(plugin, &name, segment) {
+            core.editor.editor_mut().set_message(error);
+        }
+    }
+
+    fn remove_segment(&mut self, id: String) {
+        let plugin = self.plugin;
+        self.core().status.remove(plugin, &id);
+    }
+}
+
+impl HostState {
+    /// The core, if this is the config plugin; otherwise the error to give.
+    fn config_core(&mut self) -> Result<&mut Core, String> {
+        let plugin = self.plugin;
+        let core = self.core();
+        if core.config_plugin == Some(plugin) {
+            Ok(core)
+        } else {
+            Err("only the config plugin (config.wasm) can change settings".to_string())
+        }
+    }
+}
+
+fn color(rgb: types::Rgb) -> iced::Color {
+    iced::Color::from_rgb8(rgb.r, rgb.g, rgb.b)
+}
+
+impl host_config::Host for HostState {
+    fn add_language(&mut self, language: host_config::Language) -> Result<(), String> {
+        if language.name.is_empty() {
+            return Err("a language needs a name".to_string());
+        }
+        self.config_core()?.settings.add_language(crate::syntax::LanguageConfig {
+            name: language.name,
+            extensions: language.extensions,
+            grammar: language.grammar,
+            highlights: language.highlights.map(Into::into),
+        });
+        Ok(())
+    }
+
+    fn use_theme(&mut self, name: String) -> Result<(), String> {
+        if name.is_empty() {
+            return Err("a theme needs a name".to_string());
+        }
+        self.config_core()?.themes.choose(name);
+        Ok(())
+    }
+
+    fn set_terminal(&mut self, settings: host_config::TerminalSettings) -> Result<(), String> {
+        let core = self.config_core()?;
+        core.settings.set_terminal(settings.shell, settings.args, settings.rows);
+        Ok(())
+    }
+
+    fn set_status_layout(&mut self, left: Vec<String>, right: Vec<String>, hide: Vec<String>) -> Result<(), String> {
+        self.config_core()?.status.layout = crate::plugins::StatusLayout { left, right, hide };
+        Ok(())
+    }
+
+    fn allow_programs(&mut self, plugin: String, programs: Vec<String>) -> Result<(), String> {
+        let core = self.config_core()?;
+        core.settings.allow_programs(plugin, Programs::from_list(programs));
+        Ok(())
+    }
+}
+
+impl host_themes::Host for HostState {
+    fn add_theme(&mut self, theme: host_themes::Theme) -> Result<(), String> {
+        let pairs = |list: Vec<(String, types::Rgb)>| -> Vec<(String, iced::Color)> {
+            list.into_iter().map(|(name, rgb)| (name, color(rgb))).collect()
+        };
+        let colors = pairs(theme.colors);
+        // A typo in a slot name would otherwise just do nothing.
+        if let Some((slot, _)) = colors.iter().find(|(slot, _)| !crate::theme::SLOTS.contains(&slot.as_str())) {
+            return Err(format!("no color slot `{slot}`; see `color-slots`"));
+        }
+        let owner = self.plugin;
+        self.core().themes.add(
+            theme.name,
+            crate::plugins::themes::Theme {
+                owner,
+                base: theme.base,
+                colors,
+                syntax: pairs(theme.syntax),
+            },
+        )
+    }
+
+    fn list_themes(&mut self) -> Vec<String> {
+        self.core().themes.names().map(str::to_string).collect()
+    }
+
+    fn color_slots(&mut self) -> Vec<String> {
+        crate::theme::SLOTS.iter().map(|slot| slot.to_string()).collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plugin's host state, as plugin `plugin`, with `config` as the config
+    /// plugin.
+    fn as_plugin(plugin: usize, config: Option<usize>) -> HostState {
+        let mut core = Core::default();
+        core.config_plugin = config;
+        HostState {
+            core: Some(core),
+            plugin,
+            ticks_left: 0,
+            programs: Programs::None,
+            wasi: WasiCtx::builder().build(),
+            table: ResourceTable::new(),
+        }
+    }
+
+    #[test]
+    fn only_the_config_plugin_may_change_settings() {
+        use host_config::Host;
+        let grant = |state: &mut HostState| state.allow_programs("x".into(), vec!["*".into()]);
+
+        let mut other = as_plugin(1, Some(0));
+        let error = grant(&mut other).unwrap_err();
+        assert!(error.contains("only the config plugin"), "{error}");
+        let mut no_config = as_plugin(0, None);
+        assert!(grant(&mut no_config).is_err(), "nor anyone, without a config plugin");
+
+        let mut config = as_plugin(0, Some(0));
+        grant(&mut config).unwrap();
+        assert!(config.core().settings.permissions["x"].allows("anything"));
+        // Anyone may offer a theme, though; only the config plugin picks one.
+        use host_themes::Host as _;
+        assert!(!other.color_slots().is_empty());
+        let theme = |colors: Vec<(String, types::Rgb)>| host_themes::Theme {
+            name: "mine".into(),
+            base: None,
+            colors,
+            syntax: Vec::new(),
+        };
+        let red = types::Rgb { r: 255, g: 0, b: 0 };
+        let error = other.add_theme(theme(vec![("editor.bakground".into(), red)])).unwrap_err();
+        assert!(error.contains("editor.bakground"), "{error}");
+        other.add_theme(theme(vec![("editor.dot".into(), red)])).unwrap();
+        assert_eq!(other.list_themes(), ["mine"]);
+        assert!(other.use_theme("mine".into()).is_err());
+        config.use_theme("mine".into()).unwrap();
     }
 }

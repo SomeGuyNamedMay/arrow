@@ -1,16 +1,17 @@
-//! Drawing a plugin's panel: a header with its title and a close button, then
-//! its content, scrollable.
+//! Drawing a plugin's panel: a header with its title and a hint of its keys,
+//! then its content, scrollable.
 //!
 //! Widget content arrives as a flat list in which each widget names its parent
 //! (WIT has no recursive types). [`view`] rebuilds the tree once, linking each
 //! widget to a column or row earlier in the list, then turns it into iced
 //! widgets. Styles are roles (`heading`, `code`, `link`…) that are mapped to
-//! colours here, so plugin UI always matches the editor.
+//! colors here, so plugin UI always matches the editor.
 //!
 //! What the user does comes out as [`UiEvent`]s. They are a type of their own
 //! (rather than the window's messages) because iced buttons need messages
 //! they can clone; the window maps them into its own.
 
+use crate::theme;
 use std::collections::HashMap;
 
 use iced::font::{Style as FontStyle, Weight};
@@ -25,19 +26,6 @@ use ropey::Rope;
 use crate::plugins::ui_types::{BoxStyle, Role, StyledSpan, TextSize, Widget, WidgetKind};
 use crate::plugins::{Content, Panel, PanelId, UiAction, UiEvent};
 
-const BACKGROUND: Color = Color::from_rgb8(26, 27, 35);
-const HEADER: Color = Color::from_rgb8(44, 46, 58);
-const HEADER_FOCUSED: Color = Color::from_rgb8(70, 74, 98);
-const TEXT: Color = Color::from_rgb8(215, 217, 225);
-const MUTED: Color = Color::from_rgb8(130, 134, 150);
-const ACCENT: Color = Color::from_rgb8(97, 175, 239);
-const HEADING: Color = Color::from_rgb8(229, 192, 123);
-const CODE: Color = Color::from_rgb8(152, 195, 121);
-const CODE_BACKGROUND: Color = Color::from_rgb8(36, 38, 48);
-const LINK: Color = Color::from_rgb8(86, 182, 194);
-const ERROR: Color = Color::from_rgb8(224, 108, 117);
-const WARNING: Color = Color::from_rgb8(229, 192, 123);
-const SUCCESS: Color = Color::from_rgb8(152, 195, 121);
 
 /// How deep columns and rows may nest before the rest is left out, so a
 /// strange widget list can't overflow the stack while drawing.
@@ -55,13 +43,9 @@ pub fn scroll_id(panel: PanelId) -> Id {
 /// Draw `panel`. `buffer` is the text of the buffer it shows, if it shows one.
 pub fn view<'a>(panel: &'a Panel, focused: bool, buffer: Option<&'a Rope>, typed: &'a Typed) -> Element<'a, UiEvent> {
     let id = panel.id;
-    let closed = UiEvent {
-        panel: id,
-        widget: String::new(),
-        action: UiAction::Closed,
-    };
     // The header says how to use the panel: its keys while it has them, and
-    // how to give it them while it hasn't.
+    // how to give it them while it hasn't. There's no close button; panels
+    // close from the keyboard (`q`, or Esc in a menu).
     let hint = match (&panel.content, focused) {
         (_, false) => "click or Ctrl-w to focus",
         (Content::Menu(_), true) => "type to filter · Enter choose · Esc close",
@@ -70,17 +54,16 @@ pub fn view<'a>(panel: &'a Panel, focused: bool, buffer: Option<&'a Rope>, typed
     };
     let header = container(
         row![
-            text(&panel.spec.title).size(13).color(if focused { TEXT } else { MUTED }),
+            text(&panel.spec.title).size(13).color(if focused { theme::palette().panel_text } else { theme::palette().panel_muted }),
             space::horizontal(),
-            text(hint).size(12).color(MUTED),
-            button(text("×").size(13)).padding([0, 6]).style(button::text).on_press(closed),
+            text(hint).size(12).color(theme::palette().panel_muted),
         ]
         .align_y(iced::Center),
     )
     .padding([2, 8])
     .width(Fill)
     .style(move |_| container::Style {
-        background: Some(if focused { HEADER_FOCUSED } else { HEADER }.into()),
+        background: Some(if focused { theme::palette().panel_header_focused } else { theme::palette().panel_header }.into()),
         ..Default::default()
     });
 
@@ -94,7 +77,7 @@ pub fn view<'a>(panel: &'a Panel, focused: bool, buffer: Option<&'a Rope>, typed
         Content::Widgets(widgets) => scrolled(WidgetTree::new(panel, widgets, typed).root()),
         Content::Buffer(_) => scrolled(match buffer {
             Some(rope) => buffer_lines(rope),
-            None => text("(the buffer has been closed)").color(MUTED).into(),
+            None => text("(the buffer has been closed)").color(theme::palette().panel_muted).into(),
         }),
         // Menus draw only the rows that fit, and keep the selection in view
         // themselves.
@@ -105,22 +88,22 @@ pub fn view<'a>(panel: &'a Panel, focused: bool, buffer: Option<&'a Rope>, typed
         .width(Fill)
         .height(Fill)
         .style(|_| container::Style {
-            background: Some(BACKGROUND.into()),
-            text_color: Some(TEXT),
+            background: Some(theme::palette().panel_background.into()),
+            text_color: Some(theme::palette().panel_text),
             ..Default::default()
         });
     // A focused panel is outlined, so it's clear where the keys go. The gap
-    // for the outline is always there (the panel's own colour when it isn't
+    // for the outline is always there (the panel's own color when it isn't
     // focused), so focusing doesn't shift anything.
     container(column![header, body])
         .padding(2)
         .width(Fill)
         .height(Fill)
         .style(move |_| container::Style {
-            background: Some(BACKGROUND.into()),
+            background: Some(theme::palette().panel_background.into()),
             border: Border::default()
                 .width(2)
-                .color(if focused { ACCENT } else { BACKGROUND }),
+                .color(if focused { theme::palette().panel_accent } else { theme::palette().panel_background }),
             ..Default::default()
         })
         .into()
@@ -248,14 +231,14 @@ fn framed(content: Element<'_, UiEvent>, style: BoxStyle) -> Element<'_, UiEvent
             .padding(8)
             .width(Fill)
             .style(|_| container::Style {
-                background: Some(CODE_BACKGROUND.into()),
+                background: Some(theme::palette().panel_code_background.into()),
                 border: Border::default().rounded(4),
                 ..Default::default()
             })
             .into(),
         BoxStyle::Quote => container(row![
             rule::vertical(3).style(|_| rule::Style {
-                color: MUTED,
+                color: theme::palette().panel_muted,
                 radius: 0.0.into(),
                 fill_mode: rule::FillMode::Full,
                 snap: true,
@@ -269,14 +252,14 @@ fn framed(content: Element<'_, UiEvent>, style: BoxStyle) -> Element<'_, UiEvent
             .padding(10)
             .width(Fill)
             .style(|_| container::Style {
-                border: Border::default().rounded(6).color(HEADER_FOCUSED).width(1),
+                border: Border::default().rounded(6).color(theme::palette().panel_header_focused).width(1),
                 ..Default::default()
             })
             .into(),
     }
 }
 
-fn styled(span_spec: &StyledSpan) -> Span<'static, String, Font> {
+pub(crate) fn styled(span_spec: &StyledSpan) -> Span<'static, String, Font> {
     let font = Font {
         weight: if span_spec.bold { Weight::Bold } else { Weight::Normal },
         style: if span_spec.italic { FontStyle::Italic } else { FontStyle::Normal },
@@ -287,7 +270,7 @@ fn styled(span_spec: &StyledSpan) -> Span<'static, String, Font> {
         .color(color(span_spec.role))
         .strikethrough(span_spec.strikethrough);
     if span_spec.role == Role::Code {
-        styled = styled.background(CODE_BACKGROUND);
+        styled = styled.background(theme::palette().panel_code_background);
     }
     if let Some(link) = &span_spec.link {
         styled = styled.link(link.clone()).underline(true);
@@ -297,15 +280,15 @@ fn styled(span_spec: &StyledSpan) -> Span<'static, String, Font> {
 
 fn color(role: Role) -> Color {
     match role {
-        Role::Normal => TEXT,
-        Role::Muted => MUTED,
-        Role::Accent => ACCENT,
-        Role::Heading => HEADING,
-        Role::Code => CODE,
-        Role::Link => LINK,
-        Role::Error => ERROR,
-        Role::Warning => WARNING,
-        Role::Success => SUCCESS,
+        Role::Normal => theme::palette().panel_text,
+        Role::Muted => theme::palette().panel_muted,
+        Role::Accent => theme::palette().panel_accent,
+        Role::Heading => theme::palette().panel_heading,
+        Role::Code => theme::palette().panel_code,
+        Role::Link => theme::palette().panel_link,
+        Role::Error => theme::palette().panel_error,
+        Role::Warning => theme::palette().panel_warning,
+        Role::Success => theme::palette().panel_success,
     }
 }
 

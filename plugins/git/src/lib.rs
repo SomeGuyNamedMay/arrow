@@ -6,7 +6,7 @@
 //!
 //! 1. `process::spawn` starts the program and returns an id. The plugin has to
 //!    be allowed to run it; the host allows this bundled plugin `git`, and
-//!    other plugins are allowed programs in `plugins.toml`.
+//!    other plugins are allowed programs by the user's config plugin.
 //! 2. The command returns straight away. Plugins only run when the host calls
 //!    them, so the program's output comes later, as `process-output` events,
 //!    sent only to the plugin that started it (no subscription needed).
@@ -16,6 +16,10 @@
 //! A longer conversation with a program, as a proof assistant needs, works the
 //! same way: keep the id, `process::write` each request to its stdin, and
 //! handle the replies as they arrive in `on-event`.
+//!
+//! It also shows the current branch in the status bar (`status::set-segment`),
+//! asked of git at startup and whenever `git-status` runs. Clicking it runs
+//! `git-status`. Outside a git repository there's no segment.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -28,14 +32,23 @@ wit_bindgen::generate!({
 use arrow::plugin::editor as ed;
 use arrow::plugin::process::{self, Command};
 use arrow::plugin::registry as reg;
-use arrow::plugin::types::{Menu, MenuItem, OutputStream};
+use arrow::plugin::status::{self, Segment, Side};
+use arrow::plugin::types::{Menu, MenuItem, OutputStream, Role, StyledSpan};
 use arrow::plugin::ui;
 
-/// What a running `git status` has said so far.
-#[derive(Default)]
+/// What a running git command has said so far, and what it was for.
 struct Run {
+    purpose: Purpose,
     stdout: Vec<u8>,
     stderr: Vec<u8>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Purpose {
+    /// `git status`, for the menu of changed files.
+    Status,
+    /// `git rev-parse`, for the branch in the status bar.
+    Branch,
 }
 
 thread_local! {
@@ -56,11 +69,14 @@ impl Guest for Git {
         if let Err(error) = reg::bind_key("normal", "<space>g", "git-status") {
             ed::message(&format!("git: {error}"));
         }
+        start(Purpose::Branch);
     }
 
     fn run_command(name: String, _arg: Option<String>) {
         if name == "git-status" {
-            start_status();
+            start(Purpose::Status);
+            // The branch may have changed since; check it too.
+            start(Purpose::Branch);
         }
     }
 
@@ -78,12 +94,17 @@ impl Guest for Git {
                 let Some(run) = RUNS.with(|runs| runs.borrow_mut().remove(&exit.id)) else {
                     return;
                 };
-                if exit.code == Some(0) {
-                    show_changes(&String::from_utf8_lossy(&run.stdout));
-                } else {
-                    let error = String::from_utf8_lossy(&run.stderr);
-                    let first = error.lines().next().unwrap_or("git status failed");
-                    ed::message(&format!("git: {first}"));
+                let stdout = String::from_utf8_lossy(&run.stdout);
+                match (run.purpose, exit.code == Some(0)) {
+                    (Purpose::Status, true) => show_changes(&stdout),
+                    (Purpose::Status, false) => {
+                        let error = String::from_utf8_lossy(&run.stderr);
+                        let first = error.lines().next().unwrap_or("git status failed");
+                        ed::message(&format!("git: {first}"));
+                    }
+                    (Purpose::Branch, true) => show_branch(stdout.trim()),
+                    // Not a git repository (or no git): no branch to show.
+                    (Purpose::Branch, false) => status::remove_segment("branch"),
                 }
             }
             _ => {}
@@ -93,24 +114,60 @@ impl Guest for Git {
 
 export!(Git);
 
-fn start_status() {
+/// Start git for `purpose`.
+fn start(purpose: Purpose) {
+    let args: &[&str] = match purpose {
+        // `--short` paths are relative to the working directory, which is
+        // where the file manager opens files from.
+        Purpose::Status => &["-c", "color.status=false", "status", "--short", "--untracked-files=all"],
+        Purpose::Branch => &["rev-parse", "--abbrev-ref", "HEAD"],
+    };
     let command = Command {
         program: "git".to_string(),
-        // `--short` paths are relative to the working directory, which is where
-        // the file manager opens files from.
-        args: ["-c", "color.status=false", "status", "--short", "--untracked-files=all"]
-            .map(String::from)
-            .to_vec(),
+        args: args.iter().map(|arg| arg.to_string()).collect(),
         cwd: None,
         env: Vec::new(),
     };
     match process::spawn(&command) {
         Ok(id) => {
-            RUNS.with(|runs| runs.borrow_mut().insert(id, Run::default()));
-            ed::message("git status…");
+            let run = Run {
+                purpose,
+                stdout: Vec::new(),
+                stderr: Vec::new(),
+            };
+            RUNS.with(|runs| runs.borrow_mut().insert(id, run));
+            if purpose == Purpose::Status {
+                ed::message("git status…");
+            }
         }
-        Err(error) => ed::message(&format!("git: {error}")),
+        // The branch is a nicety: say nothing if git can't run.
+        Err(error) if purpose == Purpose::Status => ed::message(&format!("git: {error}")),
+        Err(_) => {}
     }
+}
+
+/// Show the branch in the status bar: on the left, between the mode and the
+/// file name, as Powerline does.
+fn show_branch(branch: &str) {
+    // A detached HEAD reports "HEAD".
+    let name = if branch == "HEAD" { "detached" } else { branch };
+    status::set_segment(&Segment {
+        id: "branch".to_string(),
+        text: vec![StyledSpan {
+            text: format!("⎇ {name}"),
+            role: Role::Accent,
+            bold: false,
+            italic: false,
+            monospace: true,
+            strikethrough: false,
+            link: None,
+        }],
+        side: Side::Left,
+        // After the mode (100), before the file name (85).
+        priority: 90,
+        buffer: None,
+        on_click: Some("git-status".to_string()),
+    });
 }
 
 /// Open a menu of the changed files. Choosing one runs the files plugin's

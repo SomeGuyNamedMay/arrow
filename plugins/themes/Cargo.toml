@@ -1,0 +1,12 @@
+[package]
+name = "themes"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Arrow's bundled themes: the four Catppuccin flavours."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.63.0"

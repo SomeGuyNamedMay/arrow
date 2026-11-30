@@ -2,34 +2,27 @@
 //!
 //! Grammars are WebAssembly modules built with `tree-sitter build --wasm`, loaded
 //! at runtime into tree-sitter's own sandboxed wasm store, so a grammar can't
-//! touch the system and one file works on every platform. Everything lives in
-//! the user config directory (next to `plugins/`):
+//! touch the system and one file works on every platform. They and their
+//! queries live in the user config directory:
 //!
 //! ```text
 //! arrow/
-//!   languages.toml             which grammar to use for which files, and colours
 //!   grammars/<grammar>.wasm
 //!   queries/<language>/highlights.scm
 //! ```
 //!
-//! ```toml
-//! [[language]]
-//! name = "rust"
-//! extensions = ["rs"]
-//! # grammar = "rust"                              (default: the name)
-//! # highlights = "queries/rust/highlights.scm"    (default; relative to arrow/)
-//!
-//! [theme]
-//! keyword = "#c678dd"     # capture names; "function.method" falls back to "function"
-//! ```
+//! The config plugin says which grammar is for which files
+//! (`config.add-language`), and the colors for capture names
+//! (`config.set-syntax-color`; "function.method" falls back to "function").
+//! When it changes them, the session rebuilds its [`Syntax`].
 //!
 //! The language follows the buffer name's extension. Edits are recorded by the
 //! editor as they happen and the tree is reparsed incrementally once per batch of
 //! keys, inside the session's task, so parsing stays off the UI thread.
 //! Highlighting runs at draw time over the visible lines only.
 //!
-//! - [`config`]: reading `languages.toml` and the colour theme.
-//! - [`highlight`]: colouring the visible text from the tree.
+//! - [`config`]: the configured languages, and the capture colors.
+//! - [`highlight`]: coloring the visible text from the tree.
 //! - this module: loading grammars, choosing one per buffer, and parsing.
 
 mod config;
@@ -46,8 +39,33 @@ use tree_sitter::{InputEdit, Language, Parser, Point, Query, Tree, WasmStore};
 
 use crate::components::text_editor::TextEditor;
 use crate::plugins::BufferId;
-use config::LanguageConfig;
-pub use config::Languages;
+pub use config::{LanguageConfig, Languages};
+
+/// The colors captures get when the theme doesn't say (for tests).
+#[cfg(test)]
+pub fn default_syntax_colors() -> std::collections::HashMap<String, iced::Color> {
+    config::default_theme()
+}
+
+/// The languages the tests use: the demo grammar in `tests/fixtures/syntax`,
+/// a language whose grammar is missing, and a few capture colors.
+#[cfg(test)]
+pub fn fixture_languages() -> Languages {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/syntax");
+    let language = |name: &str| LanguageConfig {
+        name: name.to_string(),
+        extensions: vec![name.to_string()],
+        grammar: None,
+        highlights: None,
+    };
+    let color = |capture: &str, r, g, b| (capture.to_string(), iced::Color::from_rgb8(r, g, b));
+    let colors = [
+        color("keyword", 255, 0, 0),
+        color("variable.other", 0, 255, 0),
+        color("variable", 0, 0, 255),
+    ];
+    Languages::new(dir, vec![language("demo"), language("missing")], &colors)
+}
 use highlight::HighlightQuery;
 pub use highlight::Highlighter;
 

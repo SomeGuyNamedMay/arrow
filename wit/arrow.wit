@@ -1,4 +1,4 @@
-package arrow:plugin@0.12.0;
+package arrow:plugin@0.16.0;
 
 interface types {
     record selection {
@@ -147,7 +147,7 @@ interface types {
     /// A key binding, as listed by `list-bindings`.
     // ----- Plugin UI: panels and their widgets -----
 
-    /// What a piece of text is. The host picks the colours from its theme, so
+    /// What a piece of text is. The host picks the colors from its theme, so
     /// every plugin's UI looks like part of the editor.
     enum role { normal, muted, accent, heading, code, link, error, warning, success }
 
@@ -251,6 +251,9 @@ interface types {
         widget: string,
         action: ui-action,
     }
+
+    /// A color, 0–255 per channel.
+    record rgb { r: u8, g: u8, b: u8 }
 
     record binding-info {
         mode: string,
@@ -400,14 +403,10 @@ interface registry {
 /// output: a proof assistant, a REPL, a compiler, a language server.
 ///
 /// A plugin may only start programs it has been allowed to. Bundled plugins
-/// are allowed theirs by the host; others are listed in `plugins.toml` in the
-/// user config directory:
-///
-///     [plugins.<plugin file name, without .wasm>]
-///     run = ["coqtop", "lean"]    # or ["*"] for any program
-///
-/// A bare name like "coqtop" allows that program as found on the PATH, and only
-/// when the plugin asks for it by bare name. A path allows exactly that file.
+/// are allowed theirs by the host; others are allowed them by the config
+/// plugin (`config.allow-programs`). A bare name like "coqtop" allows that
+/// program as found on the PATH, and only when the plugin asks for it by bare
+/// name. A path allows exactly that file.
 ///
 /// Output arrives later, as `process-output` events, and then one
 /// `process-exited`, delivered only to the plugin that called `spawn`. Writing
@@ -433,6 +432,103 @@ interface process {
     close-stdin: func(id: u32);
     /// Stop the program. Its `process-exited` event still follows.
     kill: func(id: u32);
+}
+
+/// Configuring Arrow. Only the config plugin may call these; any other plugin
+/// gets an error.
+///
+/// The config plugin is `config.wasm` in the user config directory. Arrow
+/// loads it after the bundled plugins and before the user's others, so in its
+/// `init` it can change anything they set up (rebinding keys, say), and grant
+/// the others permission to run programs before they load. It's an ordinary
+/// plugin otherwise: it can bind keys, add commands and subscribe to events,
+/// and change settings later, from its commands.
+///
+/// Without a config plugin, Arrow uses its defaults.
+interface config {
+
+    /// A language to highlight with a tree-sitter grammar.
+    record language {
+        name: string,
+        /// File extensions, without the dot, e.g. ["rs"].
+        extensions: list<string>,
+        /// The grammar, `<config>/grammars/<grammar>.wasm`. Default: the name.
+        grammar: option<string>,
+        /// The highlights query, relative to the config directory. Default:
+        /// `queries/<name>/highlights.scm`.
+        highlights: option<string>,
+    }
+
+    record terminal-settings {
+        /// The program to run. None: powershell.exe on Windows, $SHELL elsewhere.
+        shell: option<string>,
+        args: list<string>,
+        /// Height of the panel, in lines (3 to 200).
+        rows: u16,
+    }
+
+    /// Add a language, or replace the one with the same name.
+    add-language: func(language: language) -> result<_, string>;
+
+    /// Draw with this theme (see the `themes` interface). It may be offered
+    /// by a plugin that loads after the config plugin, so an unknown name is
+    /// not an error here; Arrow reports it once every plugin has loaded.
+    /// Default: "rose-pine-dawn", from the bundled themes plugin.
+    use-theme: func(name: string) -> result<_, string>;
+
+    /// The terminal's shell and height. A new shell starts with these.
+    set-terminal: func(settings: terminal-settings) -> result<_, string>;
+
+    /// Arrange the status bar: segments by full id ("mode", "file",
+    /// "position", "selections", "message", or "<plugin>.<id>"). `left` runs
+    /// from the left edge, `right` ends at the right edge, `hide` are left
+    /// out; others keep their own side and priority.
+    set-status-layout: func(left: list<string>, right: list<string>, hide: list<string>) -> result<_, string>;
+
+    /// Let the plugin with this name (its file name without .wasm, or a
+    /// bundled plugin's name) start these programs through the `process`
+    /// interface. A bare name allows that program from the PATH, a path
+    /// exactly that file, and "*" any program. Replaces what was allowed
+    /// before; a bundled plugin keeps its own.
+    allow-programs: func(plugin: string, programs: list<string>) -> result<_, string>;
+}
+
+/// The status bar under the editor.
+///
+/// The host keeps the parts that change with every key itself: the message,
+/// the buffer's name, the cursor's position, the selections and the mode.
+/// Plugins add segments for what changes now and then: a git branch, a count
+/// of errors, a running build. Each plugin's segments are its own; they go
+/// when it is disabled. The user can reorder and hide any segment, built-in
+/// or not, from the config plugin (`config.set-status-layout`), by its full id:
+/// `<plugin>.<id>` for plugins' segments (e.g. "git.branch"), or `message`,
+/// `file`, `position`, `selections` and `mode` for the host's.
+interface status {
+    use types.{styled-span};
+
+    enum side { left, right }
+
+    record segment {
+        /// Unique among this plugin's segments; setting the same id again
+        /// replaces it.
+        id: string,
+        text: list<styled-span>,
+        side: side,
+        /// Which segments stay when the window is too narrow for them all
+        /// (higher stays longer), and how near the edge of its side a segment
+        /// sits (higher is nearer). The host's, laid out as Powerline does:
+        /// on the left mode 100 then file 85; on the right position 90 at
+        /// the edge, selections 60 inside it.
+        priority: s32,
+        /// Only shown while this buffer is current; none for always.
+        buffer: option<u32>,
+        /// A command run when the segment is clicked.
+        on-click: option<string>,
+    }
+
+    /// Show a segment, or replace this plugin's segment with the same id.
+    set-segment: func(segment: segment);
+    remove-segment: func(id: string);
 }
 
 /// Panels: plugin UI beside or below the editor.
@@ -476,12 +572,49 @@ interface ui {
     add-tree-nodes: func(parent: option<string>, nodes: list<tree-node>);
 }
 
+/// Themes: the colors Arrow draws with. Any plugin may offer themes; the
+/// config plugin chooses which one is used (`config.use-theme`). The bundled
+/// themes plugin offers Rosé Pine ("rose-pine", "rose-pine-moon" and
+/// "rose-pine-dawn", the default) and the Catppuccin flavours
+/// ("catppuccin-latte", "catppuccin-frappe", "catppuccin-macchiato" and
+/// "catppuccin-mocha").
+interface themes {
+    use types.{rgb};
+
+    record theme {
+        /// Unique: a plugin can replace its own theme, not another's.
+        name: string,
+        /// A theme to start from: whatever this one leaves out comes from it
+        /// (it may be offered later, or by another plugin). None: Arrow's
+        /// defaults.
+        base: option<string>,
+        /// Colors by slot name, e.g. "editor.background", "panel.accent",
+        /// "terminal.ansi-1" (`color-slots` lists them all).
+        colors: list<tuple<string, rgb>>,
+        /// Colors for tree-sitter capture names, e.g. "keyword". A capture
+        /// without one of its own uses its parent's: "function.method"
+        /// falls back to "function".
+        syntax: list<tuple<string, rgb>>,
+    }
+
+    /// Offer a theme, or replace one this plugin offered. If it's the theme
+    /// in use (or one it starts from), the change shows straight away.
+    add-theme: func(theme: theme) -> result<_, string>;
+    /// The names of the themes offered so far.
+    list-themes: func() -> list<string>;
+    /// Every color slot's name.
+    color-slots: func() -> list<string>;
+}
+
 world plugin {
     import editor;
     import registry;
     import ui;
     import process;
     import panels;
+    import status;
+    import config;
+    import themes;
     use types.{event};
 
     /// Called once when the plugin loads. Register modes, commands, keys and
