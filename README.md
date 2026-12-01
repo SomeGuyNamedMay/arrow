@@ -36,6 +36,11 @@ embedded in the executable.
 Editing happens at **dots**: cursors that are also selections. You select
 first, then act, and every command acts at every dot at once.
 
+After a key that starts a longer sequence, like `Space` or `g`, a box at the
+bottom right (with a line-art cat in its corner, after Kakoune's) lists the keys
+that can follow and what they do; `+…` entries lead to more keys. It goes
+with the next key, and Esc cancels the sequence.
+
 | Keys | What they do |
 |---|---|
 | `h` `j` `k` `l`, arrows | move (uppercase, or Shift+arrow, extends the dot instead) |

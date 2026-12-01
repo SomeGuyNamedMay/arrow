@@ -285,6 +285,8 @@ impl Session {
 
     /// Turn a key press into a command, and run it.
     async fn handle_key(&mut self, press: KeyPress) {
+        // The box of what can follow lasts until the next key.
+        self.core.key_hint = None;
         // A panel with the keys gets them: a menu, or a plugin's own panel.
         if let Some((panel, mode)) = self.core.panels.focused().map(|p| (p.id, p.spec.mode.clone())) {
             self.panel_key(panel, mode, press).await;
@@ -375,8 +377,9 @@ impl Session {
                 Keymap::Run(command, None)
             }
             Lookup::Prefix => {
-                let hint = registry.prefix_hint(mode, &chords);
-                self.core.editor.editor_mut().set_message(hint);
+                let app = &self.core.app_commands;
+                let describe = |name: &str| app.iter().find(|(n, _)| *n == name).map(|(_, d)| d.to_string());
+                self.core.key_hint = Some(registry.prefix_options(mode, &chords, describe));
                 Keymap::Pending
             }
             Lookup::Unbound => {

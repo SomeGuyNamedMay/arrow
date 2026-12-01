@@ -15,6 +15,27 @@ pub struct PluginCommand {
     pub takes_char: bool,
 }
 
+/// What can follow an unfinished key sequence, shown in a box until the
+/// next key.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeyHint {
+    /// The keys typed so far, e.g. "<space>l".
+    pub keys: String,
+    /// The prefix's label ("language server"), or its keys.
+    pub title: String,
+    pub entries: Vec<HintEntry>,
+}
+
+/// One key that can come next.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HintEntry {
+    pub key: String,
+    /// The command's description, or a longer prefix's label.
+    pub description: String,
+    /// The key starts a longer sequence rather than running a command.
+    pub prefix: bool,
+}
+
 struct Binding {
     mode: String,
     keys: Vec<KeyChord>,
@@ -127,30 +148,42 @@ impl Registry {
         if prefix { Lookup::Prefix } else { Lookup::Unbound }
     }
 
-    /// What can follow `keys` in `mode`, for the status bar, like Kakoune's info
-    /// box: "goto: h goto-line-start · l goto-line-end · …".
-    pub fn prefix_hint(&self, mode: &str, keys: &[KeyChord]) -> String {
-        let mut items: Vec<String> = Vec::new();
+    /// What can follow `keys` in `mode`, for the key hint box (as Kakoune's
+    /// info box): each next key with its command's description, or the label
+    /// of the longer prefix it starts. `describe` describes commands this
+    /// registry doesn't know (the app's own, like `write`).
+    pub fn prefix_options(&self, mode: &str, keys: &[KeyChord], describe: impl Fn(&str) -> Option<String>) -> KeyHint {
+        let mut entries: Vec<HintEntry> = Vec::new();
         for binding in self.bindings.iter().filter(|b| b.mode == mode) {
             if binding.keys.len() <= keys.len() || !binding.keys.starts_with(keys) {
                 continue;
             }
             let next = binding.keys[keys.len()];
-            let item = if binding.keys.len() == keys.len() + 1 {
-                format!("{next} {}", binding.command)
-            } else {
-                format!("{next}…")
-            };
-            if !items.contains(&item) {
-                items.push(item);
+            let key = format_keys(&[next]);
+            if entries.iter().any(|e| e.key == key) {
+                continue;
             }
+            let entry = if binding.keys.len() == keys.len() + 1 {
+                let description = self
+                    .command(&binding.command)
+                    .map(|c| c.description.clone())
+                    .or_else(|| describe(&binding.command))
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| binding.command.clone());
+                HintEntry { key, description, prefix: false }
+            } else {
+                let longer: Vec<KeyChord> = binding.keys[..=keys.len()].to_vec();
+                let label = self.prefix_labels.get(&(mode.to_string(), longer)).cloned().unwrap_or_default();
+                HintEntry { key, description: label, prefix: true }
+            };
+            entries.push(entry);
         }
-        let label = self
+        let title = self
             .prefix_labels
             .get(&(mode.to_string(), keys.to_vec()))
             .cloned()
             .unwrap_or_else(|| format_keys(keys));
-        format!("{label}: {}", items.join(" · "))
+        KeyHint { keys: format_keys(keys), title, entries }
     }
 
     /// The normal-mode key binding for a command, if it has one.

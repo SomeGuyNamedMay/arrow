@@ -72,6 +72,10 @@ src/
                          keeping the highlight across new content
   plugins/timers.rs      plugins' timers (`set-timer`), woken by `App`
   components/status_bar.rs  the status bar: host + plugin segments, `arrange`
+  components/key_hint.rs the box (and cat, `assets/cat.svg`, needs iced's
+                         `svg` feature) of keys that can follow a prefix:
+                         `Registry::prefix_options` → `Core::key_hint`,
+                         cleared each key, drawn by `App::view` in a stack
   components/            widgets: text_editor/ (Editor storage + view),
                          menu.rs, tree_menu.rs, keys.rs (Kakoune key notation)
 plugins/

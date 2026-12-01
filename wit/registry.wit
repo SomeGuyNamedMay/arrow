@@ -17,7 +17,9 @@ interface registry {
     /// "<space>d", "<esc>". Rebinding a sequence replaces it.
     bind-key: func(mode: string, keys: string, command: string) -> result<_, string>;
 
-    /// Label a prefix key for the status-bar hint, e.g. "g" -> "goto".
+    /// Label a prefix key, e.g. "g" -> "goto". After a prefix, Arrow shows a
+    /// box of the keys that can follow, titled with its label; a longer
+    /// prefix is listed by its label ("+language server…").
     name-prefix: func(mode: string, keys: string, label: string) -> result<_, string>;
 
     /// Have `on-event` called for every event of this kind.

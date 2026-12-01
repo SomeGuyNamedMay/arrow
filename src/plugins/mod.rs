@@ -56,7 +56,7 @@ pub use themes::Themes;
 pub use timers::Timers;
 /// The WIT types panels are described with, for the code that draws them.
 pub use self::arrow::plugin::types as ui_types;
-pub use registry::{Lookup, Registry};
+pub use registry::{HintEntry, KeyHint, Lookup, Registry};
 
 wasmtime::component::bindgen!({
     world: "plugin",
@@ -186,6 +186,9 @@ pub struct Core {
     pub queries: crate::syntax::QueryCache,
     /// Plugins' timers (see `timers`).
     pub timers: Timers,
+    /// What can follow the keys typed so far, while a sequence is unfinished
+    /// (`Space` then `l`, say): the window shows it in a box.
+    pub key_hint: Option<KeyHint>,
     /// Index of the config plugin: the only one that may change settings.
     pub config_plugin: Option<usize>,
     /// Commands provided by the app itself rather than a plugin (like `quit`), as

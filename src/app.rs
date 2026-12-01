@@ -14,7 +14,7 @@ use crate::components::status_bar;
 use crate::components::text_editor::TextEditor;
 use crate::config::user_config_dir;
 use crate::plugins::ui_types::Placement;
-use crate::plugins::{BufferId, External, PanelId, Panels, ProcessEvent, Scroll, Status, UiAction, UiEvent};
+use crate::plugins::{BufferId, External, KeyHint, PanelId, Panels, ProcessEvent, Scroll, Status, UiAction, UiEvent};
 use crate::session::{Session, TerminalRequest};
 use crate::terminal::{self, Panel, Started, TerminalConfig};
 
@@ -131,6 +131,8 @@ struct Frame {
     panels: Panels,
     /// The text of each buffer a panel shows.
     panel_buffers: HashMap<BufferId, Rope>,
+    /// What can follow the keys typed so far.
+    key_hint: Option<KeyHint>,
 }
 
 impl Frame {
@@ -148,6 +150,7 @@ impl Frame {
             buffer_id: core.buffer_id,
             panels: core.panels.clone(),
             panel_buffers,
+            key_hint: core.key_hint.clone(),
         }
     }
 }
@@ -173,6 +176,7 @@ impl App {
                 buffer_id: 0,
                 panels: Panels::default(),
                 panel_buffers: HashMap::new(),
+                key_hint: None,
             },
             inbox: VecDeque::new(),
             outputs: Vec::new(),
@@ -348,6 +352,24 @@ impl App {
                 let editor = editor_area(&frame.editor, &frame.status, frame.buffer_id);
                 with_panels(editor, &frame.panels, |id| frame.panel_buffers.get(&id), &self.typed, &self.areas)
             }
+        };
+        // The box of what can follow an unfinished key sequence, over the
+        // bottom right of the editor, just above the status bar.
+        let key_hint = match &self.session {
+            Some(session) => session.core.key_hint.as_ref(),
+            None => self.frame.key_hint.as_ref(),
+        };
+        let main = match key_hint {
+            Some(hint) => {
+                let boxed = container(crate::components::key_hint::view(hint))
+                    .width(Fill)
+                    .height(Fill)
+                    .align_x(iced::alignment::Horizontal::Right)
+                    .align_y(iced::alignment::Vertical::Bottom)
+                    .padding(iced::Padding { top: 0.0, right: 16.0, bottom: 28.0, left: 0.0 });
+                iced::widget::stack![main, boxed].into()
+            }
+            None => main,
         };
         let main = main.map(|layout| match layout {
             Layout::Ui(event) => Message::Ui(event),
@@ -644,5 +666,30 @@ mod tests {
             [External::Ui(UiEvent { action: UiAction::Submitted(text), .. })] => assert_eq!(text, "hi\nthere"),
             other => panic!("expected the text to be sent: {other:?}"),
         }
+    }
+
+    #[test]
+    fn the_key_hint_box_is_drawn_over_the_editor() {
+        let mut session = app("abc");
+        let space = keys::parse_keys("<space>").unwrap();
+        let hint = session.core.registry.prefix_options("normal", &space, |_| None);
+        assert!(hint.entries.len() > 12, "Space has enough keys for two columns");
+        session.core.key_hint = Some(hint);
+        let mut window = super::App {
+            frame: Frame::of(&session),
+            session: Some(Box::new(session)),
+            inbox: VecDeque::new(),
+            outputs: Vec::new(),
+            typed: Typed::new(),
+            areas: Areas::new(),
+            terminal: Panel::new(TerminalConfig::default()),
+            terminal_revision: 0,
+            timer_wake: None,
+        };
+        // From the session, and from the frame while it's away.
+        let _ = window.view();
+        assert!(window.frame.key_hint.is_some());
+        window.session = None;
+        let _ = window.view();
     }
 }

@@ -1,3 +1,4 @@
+pub mod key_hint;
 pub mod keys;
 pub mod list;
 pub mod menu;

@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 104 122" fill="none" stroke="#000" stroke-width="3" stroke-linecap="round" stroke-linejoin="round">
+  <!-- Arrow's assistant: a sitting cat in line art, after Kakoune's ASCII
+       cat. One colour (Arrow tints it to the theme's accent). -->
+  <!-- Head and ears -->
+  <path d="M40 40 C38 30 40 22 44 17 L42 4 L54 12 Q58 11 62 12 L74 4 L72 17 C76 22 78 30 76 40 C74 50 66 56 58 56 C50 56 42 50 40 40 Z"/>
+  <path d="M45.5 10 L47.5 15.5 M70.5 10 L68.5 15.5" stroke-width="2"/>
+  <!-- Eyes, closed and content -->
+  <path d="M47.5 33.5 Q51 30 54.5 33.5 M61.5 33.5 Q65 30 68.5 33.5"/>
+  <!-- Nose and mouth -->
+  <path d="M56 40 L60 40 L58 42.5 Z" stroke-width="2"/>
+  <path d="M58 42.5 Q57 46 53.5 45 M58 42.5 Q59 46 62.5 45" stroke-width="2"/>
+  <!-- Whiskers -->
+  <path d="M46 41 L31 38 M46 44.5 L31 47 M70 41 L85 38 M70 44.5 L85 47" stroke-width="1.5"/>
+  <!-- Body -->
+  <path d="M46 54 C36 66 32 86 36 104 C38 111 42 114 46 114"/>
+  <path d="M70 54 C78 64 82 80 80 96 C79.5 104 78 109 75 112"/>
+  <!-- Chest fur -->
+  <path d="M54 61 L57 65 L60 61 L63 65" stroke-width="2"/>
+  <!-- Front legs and paws -->
+  <path d="M50 88 L50 112 M63 90 L63 112"/>
+  <path d="M44 114 Q50 108.5 56 114 M57 114 Q63 108.5 69 114"/>
+  <!-- Tail, curled round the front -->
+  <path d="M75 112 C92 114 97 97 89 89 C85 85 80 88 83 92.5"/>
+</svg>

@@ -278,11 +278,26 @@ fn indent_and_dedent() {
 fn prefix_shows_hint_and_unknown_key_cancels() {
     let mut app = app("abc");
     type_keys(&mut app, "g");
-    let hint = message(&app);
-    assert!(hint.starts_with("goto: h goto-line-start"), "{hint}");
+    let hint = app.core.key_hint.clone().expect("a box of what can follow");
+    assert_eq!(hint.title, "goto");
+    let first = &hint.entries[0];
+    assert_eq!((first.key.as_str(), first.prefix), ("h", false));
+    assert!(first.description.to_lowercase().contains("start of the line"), "{first:?}");
     type_keys(&mut app, "z");
-    assert_eq!(message(&app), "");
+    assert!(app.core.key_hint.is_none(), "gone with the next key");
     assert_eq!(text(&app), "abc\n");
+
+    // Space shows its prefixes too: l opens the language server's keys.
+    type_keys(&mut app, "<space>");
+    let hint = app.core.key_hint.clone().unwrap();
+    let l = hint.entries.iter().find(|e| e.key == "l").expect("Space l");
+    assert!(l.prefix && l.description == "language server", "{l:?}");
+    type_keys(&mut app, "l");
+    let hint = app.core.key_hint.clone().unwrap();
+    assert_eq!(hint.title, "language server");
+    assert!(hint.entries.iter().any(|e| e.key == "d" && e.description.contains("definition")));
+    type_keys(&mut app, "<esc>");
+    assert!(app.core.key_hint.is_none());
 }
 
 // ----- Dots -----
@@ -424,6 +439,8 @@ fn file_manager_browses_and_opens_files() {
     // The open buffers come first, then directories sorted by name; hidden
     // ones like .git are left out.
     assert_eq!(app.core.panels.tree().and_then(|tree| tree.highlighted_value()), Some("/buffers"));
+    type_keys(&mut app, "j");
+    assert_eq!(app.core.panels.tree().and_then(|tree| tree.highlighted_value()), Some("assets"));
     type_keys(&mut app, "j");
     assert_eq!(app.core.panels.tree().and_then(|tree| tree.highlighted_value()), Some("plugins"));
 
