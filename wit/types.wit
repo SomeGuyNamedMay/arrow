@@ -1,0 +1,323 @@
+interface types {
+    record selection {
+        anchor: u32,
+        /// The end that moves. Together with `anchor` it covers `min..=max`.
+        cursor: u32,
+    }
+
+    /// Kinds of events a plugin can subscribe to.
+    enum event-kind {
+        /// All plugins have loaded.
+        startup,
+        /// The buffer text changed.
+        buffer-changed,
+        /// A dot moved, changed size, or dots were added or removed.
+        selection-changed,
+        /// The editor switched modes.
+        mode-changed,
+        /// A named command ran (from a key binding, the command menu or a plugin).
+        command-executed,
+    }
+
+    variant event {
+        startup,
+        buffer-changed,
+        /// Carries the primary dot.
+        selection-changed(selection),
+        mode-changed(string),
+        command-executed(string),
+        /// A program this plugin started (see the `process` interface) wrote
+        /// something. Sent only to that plugin, which needn't subscribe. Edits
+        /// made while handling it do trigger events, as a command's would.
+        process-output(process-output),
+        /// A program this plugin started has exited. Sent after all its output.
+        process-exited(process-exit),
+        /// Something happened in a panel this plugin opened (see the `panels`
+        /// interface). Sent only to that plugin, which needn't subscribe.
+        ui(ui-event),
+        /// A timer this plugin set (`registry.set-timer`) went off, with its
+        /// name. Sent only to that plugin.
+        timer(string),
+    }
+
+    enum output-stream { stdout, stderr }
+
+    record process-output {
+        /// The id `spawn` returned.
+        id: u32,
+        %stream: output-stream,
+        /// Bytes as the program wrote them, in chunks of any size. Text can be
+        /// split mid-line, or mid-character in UTF-8, between chunks.
+        data: list<u8>,
+    }
+
+    record process-exit {
+        id: u32,
+        /// The exit code, or none if the program was killed or its status
+        /// couldn't be read.
+        code: option<s32>,
+    }
+
+    /// One entry in a menu.
+    record menu-item {
+        /// Shown first, and what the typed input is matched against.
+        label: string,
+        /// Passed to the menu's `on-select` command when this item is chosen.
+        value: string,
+        /// Shown highlighted in its own column, e.g. a key binding or a
+        /// completion kind ("fn", "struct"). May be empty.
+        annotation: string,
+        /// Shown dimmed after it, e.g. a description or a type signature. May
+        /// be empty.
+        detail: string,
+    }
+
+    /// A menu for the user to pick from, shown like Emacs's Vertico.
+    record menu {
+        /// Shown before the input, e.g. "M-x".
+        prompt: string,
+        /// Input to start with.
+        input: string,
+        /// In ranking order. Typing filters them (space-separated parts must all
+        /// appear in the label, in any order); the order is kept, except that an
+        /// exact match moves to the top.
+        items: list<menu-item>,
+        /// Command to run with the chosen item's `value` as its argument.
+        on-select: string,
+    }
+
+    /// A registered command, as listed by `list-commands`.
+    record command-info {
+        name: string,
+        description: string,
+        /// Name of the plugin providing it, or "app" for the host's own commands.
+        plugin: string,
+        /// Its normal-mode key binding, if it has one, e.g. "<a-s>".
+        binding: option<string>,
+        /// Whether it waits for a typed character before running.
+        takes-char: bool,
+    }
+
+    /// One node of a tree menu. WIT has no recursive types, so a tree is sent as
+    /// a flat list in which each node names its parent.
+    record tree-node {
+        /// Shown in the menu.
+        label: string,
+        /// Identifies the node: other nodes name it as their parent, and it is
+        /// passed to the menu's `on-select` or `on-expand` command.
+        value: string,
+        /// Shown in a column beside the label, e.g. a file size.
+        annotation: string,
+        /// Shown in the preview column when the node is a highlighted leaf.
+        detail: string,
+        /// `value` of the parent node, or none for a top-level node.
+        parent: option<string>,
+        /// Whether the node is a branch that has, or may have, children.
+        branch: bool,
+    }
+
+    /// A tree for the user to browse, shown like the file manager ranger: the
+    /// parent level, the current level and a preview of the highlighted node.
+    record tree-menu {
+        /// Shown in the header, before the path to the current level.
+        title: string,
+        /// Any number of levels. Branches whose children aren't listed are
+        /// filled in on demand through `on-expand`.
+        nodes: list<tree-node>,
+        /// Command to run with a leaf's `value` when it is chosen.
+        on-select: string,
+        /// Command to run with a branch's `value` the first time its children are
+        /// needed (when it is highlighted or entered). It should answer with
+        /// `add-tree-nodes`. None means every branch is already complete.
+        on-expand: option<string>,
+    }
+
+    /// An open buffer, as listed by `list-buffers`.
+    record buffer-info {
+        id: u32,
+        /// Its name, e.g. a file path, or "*scratch*".
+        name: string,
+        /// Whether it is the current buffer, the one the editor shows.
+        current: bool,
+        /// Length in characters.
+        len: u32,
+        /// Whether its text differs from when it was opened or last written.
+        modified: bool,
+    }
+
+    /// A key binding, as listed by `list-bindings`.
+    // ----- Plugin UI: panels and their widgets -----
+
+    /// What a piece of text is. The host picks the colors from its theme, so
+    /// every plugin's UI looks like part of the editor.
+    enum role { normal, muted, accent, heading, code, link, error, warning, success }
+
+    enum text-size { small, normal, large, larger, largest }
+
+    /// A run of text with one style.
+    record styled-span {
+        text: string,
+        role: role,
+        bold: bool,
+        italic: bool,
+        monospace: bool,
+        strikethrough: bool,
+        /// Clicking the span sends a `link-clicked` event with this.
+        link: option<string>,
+    }
+
+    /// A paragraph: spans, wrapped to the panel's width.
+    record text-block {
+        spans: list<styled-span>,
+        size: text-size,
+    }
+
+    /// How a column is framed: not at all, as a code block, as a quotation, or
+    /// as a card.
+    enum box-style { plain, code, quote, card }
+
+    record text-area-spec {
+        placeholder: string,
+        /// The text to start with. What the user types is kept while the
+        /// plugin redraws the panel; it's replaced only when the plugin sends
+        /// a different value.
+        value: string,
+        /// Its height, in lines (1 to 20).
+        rows: u8,
+    }
+
+    record input-spec {
+        placeholder: string,
+        /// The text to show. While the user types, the host shows what they
+        /// typed; new content from the plugin puts this value back, so a plugin
+        /// that redraws while the user types should pass the latest text.
+        value: string,
+    }
+
+    variant widget-kind {
+        /// Children stacked top to bottom.
+        column(box-style),
+        /// Children side by side.
+        row,
+        text(text-block),
+        /// A button with this label. Pressing it sends `clicked`.
+        button(string),
+        /// A one-line text box. Typing sends `input-changed`, Enter `submitted`.
+        input(input-spec),
+        /// A box for several lines of text. Enter starts a new line;
+        /// Ctrl-Enter sends `submitted` with the text and empties the box.
+        /// Typing sends nothing.
+        text-area(text-area-spec),
+        divider,
+        spacer,
+    }
+
+    /// One widget of a panel. WIT has no recursive types, so a panel's
+    /// widgets are a flat list in which each names its parent (a column or
+    /// row given earlier in the list). Widgets without a parent are stacked
+    /// at the top level. `id` is what events report; it should be unique.
+    record widget {
+        id: string,
+        parent: option<string>,
+        kind: widget-kind,
+    }
+
+    enum placement { left, right, bottom }
+
+    record panel-spec {
+        /// Shown in the panel's header.
+        title: string,
+        placement: placement,
+        /// Share of the window's width (left, right) or height (bottom), as a
+        /// percentage from 10 to 90.
+        size: u8,
+        /// The keymap used while the panel has focus: a mode made with
+        /// `define-mode`, whose bindings apply. Keys it leaves unbound scroll
+        /// the panel (j/k, arrows, PageUp/PageDown, g/G), q closes it and Esc
+        /// gives the keys back to the editor. None: the host keys only.
+        mode: option<string>,
+    }
+
+    /// How a row of a list behaves.
+    enum list-item-kind {
+        /// A row that can be highlighted and acted on.
+        item,
+        /// A section heading. Moving skips it.
+        header,
+        /// A line of text in monospace, a diff line say. Moving skips it.
+        text,
+    }
+
+    /// One row of a list.
+    record list-item {
+        label: string,
+        /// Passed to an action's command while this row is highlighted.
+        value: string,
+        /// Shown dimmed after the label, e.g. a file's status.
+        annotation: string,
+        role: role,
+        kind: list-item-kind,
+    }
+
+    /// A key a list answers to.
+    record list-action {
+        /// One key, in Kakoune notation: "s", "<ret>", "<a-x>".
+        key: string,
+        /// Run with the highlighted row's value.
+        command: string,
+        /// Shown in the list's key hints, e.g. "stage".
+        description: string,
+    }
+
+    /// A list the host runs, for screens driven by keys, like a git status:
+    /// j/k (and the arrows, g/G, PageUp/PageDown) move the highlight over the
+    /// rows that are items, and each action's key runs its command with the
+    /// highlighted row's value. New content keeps the highlight on the row
+    /// with the same value, so a plugin can redraw freely. `q` closes the
+    /// panel and `Esc` gives the keys back, as for any panel.
+    record list-view {
+        items: list<list-item>,
+        actions: list<list-action>,
+    }
+
+    variant panel-content {
+        widgets(list<widget>),
+        /// The text of a buffer (from `create-buffer`), kept up to date as it
+        /// changes. Shown as plain text, for reading: logs, results, goals.
+        buffer(u32),
+        /// A menu, filtered by what the user types, as `open-menu` shows.
+        /// The host handles its keys while the panel has them; choosing an
+        /// item runs `on-select` and closes the panel.
+        menu(menu),
+        /// A tree menu, as `open-tree-menu` shows; `add-tree-nodes` fills it.
+        tree(tree-menu),
+        /// A list driven by keys (see `list-view`).
+        %list(list-view),
+    }
+
+    variant ui-action {
+        clicked,
+        link-clicked(string),
+        input-changed(string),
+        submitted(string),
+        /// The user closed the panel. It's gone when this arrives.
+        closed,
+    }
+
+    record ui-event {
+        panel: u32,
+        /// The widget's id. Empty for `closed`.
+        widget: string,
+        action: ui-action,
+    }
+
+    /// A color, 0–255 per channel.
+    record rgb { r: u8, g: u8, b: u8 }
+
+    record binding-info {
+        mode: string,
+        /// In Kakoune notation, e.g. "gh" or "<a-s>".
+        keys: string,
+        command: string,
+    }
+}

@@ -1,4 +1,4 @@
-//! Saving a buffer to its file.
+//! Saving a buffer to its file, and reading it again.
 //!
 //! Writing is the host's job, not a plugin's: plugins stay read-only, and a
 //! buffer can only be written inside the directory Arrow was started in. A
@@ -7,10 +7,16 @@
 //!
 //! The text goes to a temporary file next to the target, which then replaces
 //! it, so a failed or interrupted write never leaves half a file behind.
+//!
+//! Reading a file again (`reload`) is the host's too, so that a buffer can
+//! be marked as matching its file afterwards: git checking out a branch, or
+//! a formatter, changes files under open buffers.
 
 use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
+
+use ropey::Rope;
 
 use crate::components::text_editor::Editor;
 
@@ -23,6 +29,30 @@ pub fn write_buffer(editor: &mut Editor, path: Option<&str>) -> Result<String, S
     editor.set_name(name.clone());
     editor.mark_saved();
     Ok(name)
+}
+
+/// Read the buffer's file again, replacing its text (its dots stay where they
+/// still fit), and count it as saved. A buffer with unsaved changes is left
+/// alone unless `force`. Returns whether the text changed.
+pub fn reload_buffer(editor: &mut Editor, force: bool) -> Result<bool, String> {
+    let name = editor.name().to_string();
+    let path = writable_path(&name)?;
+    if editor.is_modified() && !force {
+        return Err(format!("{name} has unsaved changes; `reload !` throws them away"));
+    }
+    let mut text = fs::read_to_string(&path).map_err(|e| format!("can't read {name}: {e}"))?;
+    // Buffers end with a newline, as when the file was opened.
+    if !text.ends_with('\n') {
+        text.push('\n');
+    }
+    let text = Rope::from_str(&text);
+    let changed = text != *editor.rope();
+    if changed {
+        let dots = editor.dots().to_vec();
+        editor.restore(text, &dots);
+    }
+    editor.mark_saved();
+    Ok(changed)
 }
 
 /// The path for a buffer name, if it names a file inside the working directory.

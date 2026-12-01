@@ -310,6 +310,8 @@ fn highlight(start: u32, len: u32) {
         at: start,
         scale: 100,
         code_background: len == 0,
+        sign: None,
+        after: None,
     }];
     decorations::set_layer(LAYER, &decorations, &lines);
 }

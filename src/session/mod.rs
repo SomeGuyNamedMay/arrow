@@ -29,6 +29,8 @@ const APP_COMMANDS: &[(&str, &str)] = &[
     ("quit", "Close Arrow"),
     ("panel-focus", "Move the keys to the next panel, or back to the editor"),
     ("write", "Save the buffer to its file (or to the path given)"),
+    ("reload", "Read the buffer's file again (`reload !` throws away unsaved changes)"),
+    ("reload-all", "Read again every open file without unsaved changes, if it changed on disk"),
     ("terminal", "Show the terminal and type into it"),
     ("terminal-toggle", "Show or hide the terminal"),
 ];
@@ -177,6 +179,17 @@ impl Session {
                 let before = self.observe();
                 self.run_command(command, None).await;
                 self.emit_changes(before);
+                continue;
+            }
+            if let External::Timers = event {
+                for (owner, name) in self.core.timers.take_due(std::time::Instant::now()) {
+                    let before = self.observe();
+                    let result = self.plugins.send_event(owner, &mut self.core, &Event::Timer(name)).await;
+                    if let Err(error) = result {
+                        self.report(error);
+                    }
+                    self.emit_changes(before);
+                }
                 continue;
             }
             // A program or panel whose plugin was disabled has no owner.
@@ -396,6 +409,33 @@ impl Session {
                     Err(error) => self.report(error),
                 }
             }
+            "reload" => {
+                let editor = self.core.editor.editor_mut();
+                let force = arg.as_deref() == Some("!");
+                match write::reload_buffer(editor, force) {
+                    Ok(true) => {
+                        let message = format!("reloaded {}", editor.name());
+                        editor.set_message(message);
+                    }
+                    Ok(false) => editor.set_message("unchanged on disk".to_string()),
+                    Err(error) => self.report(error),
+                }
+            }
+            "reload-all" => {
+                // Quietly: buffers that aren't files, or have unsaved
+                // changes, are skipped.
+                let mut reloaded = 0;
+                for editor in self.core.all_editors_mut() {
+                    let editor = editor.editor_mut();
+                    if !editor.is_modified() && write::reload_buffer(editor, false) == Ok(true) {
+                        reloaded += 1;
+                    }
+                }
+                if reloaded > 0 {
+                    let message = format!("reloaded {reloaded} changed file{}", if reloaded == 1 { "" } else { "s" });
+                    self.core.editor.editor_mut().set_message(message);
+                }
+            }
             _ => {
                 let Some(command) = self.core.registry.command(name) else {
                     self.report(format!("no such command: {name}"));
@@ -478,8 +518,8 @@ impl Session {
             Event::SelectionChanged(_) => EventKind::SelectionChanged,
             Event::ModeChanged(_) => EventKind::ModeChanged,
             Event::CommandExecuted(_) => EventKind::CommandExecuted,
-            // These go only to the program's owner, by `deliver`, never here.
-            Event::ProcessOutput(_) | Event::ProcessExited(_) | Event::Ui(_) => return,
+            // These go only to their owner, by `deliver`, never here.
+            Event::ProcessOutput(_) | Event::ProcessExited(_) | Event::Ui(_) | Event::Timer(_) => return,
         };
         for plugin in self.core.registry.subscribers(kind) {
             if let Err(error) = self.plugins.send_event(plugin, &mut self.core, event).await {

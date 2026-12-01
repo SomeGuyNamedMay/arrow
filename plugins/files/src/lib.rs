@@ -23,7 +23,7 @@ wit_bindgen::generate!({
 
 use arrow::plugin::editor as ed;
 use arrow::plugin::registry as reg;
-use arrow::plugin::types::{BufferInfo, TreeMenu, TreeNode};
+use arrow::plugin::types::{BufferInfo, Selection, TreeMenu, TreeNode};
 use arrow::plugin::ui;
 
 /// Value of the file manager's "open buffers" branch. File paths are relative,
@@ -46,7 +46,11 @@ impl Guest for Files {
             "Open a file or switch to a buffer chosen in the file manager (used by it)",
             false,
         );
-        reg::register_command("open-file", "Open the file named by the argument", false);
+        reg::register_command(
+            "open-file",
+            "Open the file named by the argument (`path:line` or `path:line:column` goes there)",
+            false,
+        );
         reg::register_command(
             "switch-buffer",
             "Switch to the buffer whose id is the argument",
@@ -232,23 +236,64 @@ fn list(dir: Option<&str>) -> Vec<TreeNode> {
 }
 
 /// Open a file in a buffer of its own, or switch to its buffer if it is open.
-fn open(path: &str) {
+fn open(target: &str) {
+    let (path, place) = split_place(target);
     if ed::list_buffers().iter().any(|buffer| buffer.name == path) {
         ed::open_buffer(path, "");
         ed::message(&format!("switched to {path}"));
-        return;
-    }
-    match fs::read_to_string(path) {
-        Ok(mut text) => {
-            // The editor's convention (kept by the core plugin) is that the
-            // buffer ends with a newline.
-            if !text.ends_with('\n') {
-                text.push('\n');
+    } else {
+        match fs::read_to_string(path) {
+            Ok(mut text) => {
+                // The editor's convention (kept by the core plugin) is that
+                // the buffer ends with a newline.
+                if !text.ends_with('\n') {
+                    text.push('\n');
+                }
+                ed::open_buffer(path, &text);
+                ed::message(&format!("opened {path}"));
             }
-            ed::open_buffer(path, &text);
-            ed::message(&format!("opened {path}"));
+            Err(error) => {
+                ed::message(&format!("can't open {path}: {error}"));
+                return;
+            }
         }
-        Err(error) => ed::message(&format!("can't open {path}: {error}")),
+    }
+    if let Some((line, column)) = place {
+        go_to(line, column);
+    }
+}
+
+/// `src/main.rs:12:5` is the file `src/main.rs` at line 12, column 5 (both
+/// from 1). A name that doesn't end in numbers is just a file.
+fn split_place(target: &str) -> (&str, Option<(u32, u32)>) {
+    let number = |part: &str| part.parse::<u32>().ok().filter(|n| *n > 0);
+    let mut parts = target.rsplitn(3, ':');
+    let (last, middle, first) = (parts.next(), parts.next(), parts.next());
+    match (first, middle.and_then(number), last.and_then(number)) {
+        (Some(path), Some(line), Some(column)) if !path.is_empty() => (path, Some((line, column))),
+        _ => match target.rsplit_once(':') {
+            Some((path, line)) if !path.is_empty() => match number(line) {
+                Some(line) => (path, Some((line, 1))),
+                None => (target, None),
+            },
+            _ => (target, None),
+        },
+    }
+}
+
+/// Put the cursor at a line and column (from 1) of the current buffer, as
+/// near as the text allows.
+fn go_to(line: u32, column: u32) {
+    let text = ed::slice(0, ed::len());
+    let mut start = 0u32;
+    for (n, part) in text.split('\n').enumerate() {
+        let length = part.chars().count() as u32;
+        if n + 1 == line as usize {
+            let at = start + (column - 1).min(length.saturating_sub(1));
+            ed::set_selection(Selection { anchor: at, cursor: at });
+            return;
+        }
+        start += length + 1;
     }
 }
 

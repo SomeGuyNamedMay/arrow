@@ -1,0 +1,38 @@
+/// Adding modes, commands, key bindings and event hooks.
+interface registry {
+    use types.{event-kind, command-info, binding-info};
+
+    /// Create a mode, or change its fallback. Characters typed in the mode with
+    /// no binding run `fallback` with the character (e.g. self-insert); modes
+    /// with a fallback draw a typing cursor. The editor starts in "normal".
+    define-mode: func(name: string, fallback: option<string>);
+
+    /// Add a command to the command menu. When it runs, the host calls this
+    /// plugin's `run-command`. If `takes-char` is set, the host first waits for a
+    /// typed character and passes it as the argument (like Kakoune's `r`).
+    /// Registering an existing name replaces it.
+    register-command: func(name: string, description: string, takes-char: bool);
+
+    /// Bind a key sequence to any command, in Kakoune notation: "gh", "<a-s>",
+    /// "<space>d", "<esc>". Rebinding a sequence replaces it.
+    bind-key: func(mode: string, keys: string, command: string) -> result<_, string>;
+
+    /// Label a prefix key for the status-bar hint, e.g. "g" -> "goto".
+    name-prefix: func(mode: string, keys: string, label: string) -> result<_, string>;
+
+    /// Have `on-event` called for every event of this kind.
+    subscribe: func(event: event-kind);
+
+    /// After `ms` milliseconds (at least 50), send this plugin a `timer`
+    /// event with `name`. Setting a timer that's already waiting starts it
+    /// again, so a plugin can wait for a pause in typing. At most 32 per
+    /// plugin.
+    set-timer: func(name: string, ms: u32);
+    cancel-timer: func(name: string);
+
+    /// Every command that can be run, from all plugins and the app, by name.
+    list-commands: func() -> list<command-info>;
+
+    /// Every key binding in every mode, in the order they were bound.
+    list-bindings: func() -> list<binding-info>;
+}

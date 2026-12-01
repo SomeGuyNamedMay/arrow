@@ -275,6 +275,17 @@ impl host_registry::Host for HostState {
         self.core().registry.subscribe(plugin, event);
     }
 
+    fn set_timer(&mut self, name: String, ms: u32) {
+        let plugin = self.plugin;
+        let wait = std::time::Duration::from_millis(ms.into());
+        self.core().timers.set(plugin, name, wait);
+    }
+
+    fn cancel_timer(&mut self, name: String) {
+        let plugin = self.plugin;
+        self.core().timers.cancel(plugin, &name);
+    }
+
     fn list_commands(&mut self) -> Vec<types::CommandInfo> {
         self.core().list_commands()
     }
@@ -435,7 +446,7 @@ impl host_decorations::Host for HostState {
         decorations: Vec<host_decorations::Decoration>,
         lines: Vec<host_decorations::LineStyle>,
     ) {
-        use crate::components::text_editor::{Decoration, LineStyle, Look, Reveal};
+        use crate::components::text_editor::{Decoration, LineStyle, LineText, Look, Reveal};
         let decorations = decorations
             .into_iter()
             .map(|d| Decoration {
@@ -460,10 +471,15 @@ impl host_decorations::Host for HostState {
             .collect();
         let lines = lines
             .into_iter()
-            .map(|l| LineStyle {
-                at: l.at as usize,
-                scale: l.scale,
-                code_background: l.code_background,
+            .map(|l| {
+                let text = |t: host_decorations::LineText| LineText { text: t.text, role: t.role };
+                LineStyle {
+                    at: l.at as usize,
+                    scale: l.scale,
+                    code_background: l.code_background,
+                    sign: l.sign.map(text),
+                    after: l.after.map(text),
+                }
             })
             .collect();
         let owner = self.plugin;

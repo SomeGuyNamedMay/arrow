@@ -1,0 +1,36 @@
+/// Running other programs and talking to them through their standard input and
+/// output: a proof assistant, a REPL, a compiler, a language server.
+///
+/// A plugin may only start programs it has been allowed to. Bundled plugins
+/// are allowed theirs by the host; others are allowed them by the config
+/// plugin (`config.allow-programs`). A bare name like "coqtop" allows that
+/// program as found on the PATH, and only when the plugin asks for it by bare
+/// name. A path allows exactly that file.
+///
+/// Output arrives later, as `process-output` events, and then one
+/// `process-exited`, delivered only to the plugin that called `spawn`. Writing
+/// never blocks: the host queues the bytes and feeds them to the program.
+interface process {
+    record command {
+        /// The program: a name to look up on the PATH, or a path. The bare
+        /// name "arrow" is Arrow's own executable, wherever it is, for its
+        /// helpers (`arrow mcp-bridge`; see the Claude plugin).
+        program: string,
+        args: list<string>,
+        /// Working directory. None: the directory Arrow was started in.
+        cwd: option<string>,
+        /// Extra environment variables, on top of Arrow's own.
+        env: list<tuple<string, string>>,
+    }
+
+    /// Start a program with its stdin, stdout and stderr connected to this
+    /// plugin. Returns an id for the other functions and for the events.
+    spawn: func(command: command) -> result<u32, string>;
+    /// Queue bytes for the program's standard input.
+    write: func(id: u32, data: list<u8>) -> result<_, string>;
+    /// Close the program's standard input, as end-of-file, once queued bytes
+    /// have been written.
+    close-stdin: func(id: u32);
+    /// Stop the program. Its `process-exited` event still follows.
+    kill: func(id: u32);
+}

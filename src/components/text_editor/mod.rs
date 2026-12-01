@@ -19,7 +19,7 @@ use iced::widget::text::{LineHeight, Span, Wrapping};
 use iced::widget::{Column, container, responsive, rich_text, row, span, text};
 use iced::{Color, Element, Fill, Font, Radians, Size};
 
-pub use decorations::{Decoration, LineStyle, Look, Reveal};
+pub use decorations::{Decoration, LineStyle, LineText, Look, Reveal};
 pub use editor::{Editor, Selection};
 
 use crate::plugins::ui_types::Role;
@@ -130,7 +130,7 @@ impl TextEditor {
         let (cursor_line, _) = editor.cursor_position();
         // Lines plugins made bigger or shaded; most are neither.
         let line_looks = editor.decorations().line_looks(editor.rope());
-        let look_of = |n: usize| line_looks.get(&n).copied().unwrap_or_default();
+        let look_of = |n: usize| line_looks.get(&n).cloned().unwrap_or_default();
         let height_of = |n: usize| LINE_HEIGHT * look_of(n).scale;
 
         // Scroll just enough to show the cursor's line.
@@ -163,6 +163,8 @@ impl TextEditor {
         }
 
         let gutter_width = line_count.to_string().len();
+        // Room for plugins' signs (git's +, ~ and -, say) while there are any.
+        let sign_width = if editor.decorations().has_signs() { 2 } else { 0 };
         // Colors for the visible lines only, newlines included.
         let first = editor.line_start(top);
         let shown = first..(editor.line_end(bottom - 1) + 1).min(editor.len());
@@ -172,6 +174,20 @@ impl TextEditor {
         };
         let lines = (top..bottom).map(|n| {
             let look = look_of(n);
+            let sign: Element<'a, Message> = if sign_width > 0 {
+                let (mark, color) = match &look.sign {
+                    Some(sign) => (sign.text.clone(), role_color(sign.role)),
+                    None => (String::new(), theme::palette().editor_gutter),
+                };
+                text(format!("{mark:<sign_width$}"))
+                    .font(Font::MONOSPACE)
+                    .size(FONT_SIZE)
+                    .line_height(LineHeight::Absolute((LINE_HEIGHT * look.scale).into()))
+                    .color(color)
+                    .into()
+            } else {
+                row![].into()
+            };
             let line_height = LineHeight::Absolute((LINE_HEIGHT * look.scale).into());
             // The line's newline, or one past the end if the text doesn't end with one.
             let (start, end) = (editor.line_start(n), editor.line_end(n));
@@ -181,7 +197,19 @@ impl TextEditor {
                 .line_height(line_height)
                 .color(if n == cursor_line { theme::palette().editor_text } else { theme::palette().editor_gutter });
             let color = |i: usize| colors.get(i - first).copied().flatten();
-            let content = rich_text(self.line_spans(start, end, color))
+            let mut spans = self.line_spans(start, end, color);
+            // Text after the line, dimmed and set apart from the line's own.
+            if let Some(after) = &look.after {
+                spans.push(
+                    span(format!("   {}", after.text))
+                        .color(role_color(after.role))
+                        .font(Font {
+                            style: FontStyle::Italic,
+                            ..Font::MONOSPACE
+                        }),
+                );
+            }
+            let content = rich_text(spans)
                 .font(Font::MONOSPACE)
                 .size(FONT_SIZE * look.scale)
                 .line_height(line_height)
@@ -189,7 +217,7 @@ impl TextEditor {
             // Exactly its height: a glyph from a fallback font (a concealed
             // `→`, say) has taller metrics, and would otherwise make its line
             // taller than the rest and throw off the scrolling's sums.
-            let line = container(row![number, content])
+            let line = container(row![sign, number, content])
                 .width(Fill)
                 .height(LINE_HEIGHT * look.scale)
                 .clip(true);

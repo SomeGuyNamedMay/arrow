@@ -69,22 +69,36 @@ pub struct Decoration {
     pub reveal: Reveal,
 }
 
-/// A whole line drawn bigger, or shaded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A little text in a theme color: a gutter sign, or text after a line.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineText {
+    pub text: String,
+    pub role: Role,
+}
+
+/// A whole line drawn bigger or shaded, marked in the gutter, or followed by
+/// text that isn't in the buffer.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LineStyle {
     /// A character on the line; the style moves with it.
     pub at: usize,
     /// Percent of the normal size, 50 to 300.
     pub scale: u16,
     pub code_background: bool,
+    /// Before the line number, cut to two characters.
+    pub sign: Option<LineText>,
+    pub after: Option<LineText>,
 }
 
 /// What a line's styles add up to.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct LineLook {
     /// 1.0 is normal.
     pub scale: f32,
     pub code_background: bool,
+    /// The last sign and text-after set for the line win.
+    pub sign: Option<LineText>,
+    pub after: Option<LineText>,
 }
 
 impl Default for LineLook {
@@ -92,6 +106,8 @@ impl Default for LineLook {
         Self {
             scale: 1.0,
             code_background: false,
+            sign: None,
+            after: None,
         }
     }
 }
@@ -119,6 +135,9 @@ impl Decorations {
         lines.retain(|l| l.at < len.max(1));
         for line in &mut lines {
             line.scale = line.scale.clamp(50, 300);
+            if let Some(sign) = &mut line.sign {
+                sign.text = sign.text.chars().take(2).collect();
+            }
         }
         let layers = Arc::make_mut(&mut self.layers);
         match layers.iter_mut().find(|l| l.owner == owner && l.name == name) {
@@ -211,8 +230,19 @@ impl Decorations {
                 look.scale = scale;
             }
             look.code_background |= line.code_background;
+            if line.sign.is_some() {
+                look.sign = line.sign.clone();
+            }
+            if line.after.is_some() {
+                look.after = line.after.clone();
+            }
         }
         looks
+    }
+
+    /// Whether any line has a gutter sign, so the gutter makes room.
+    pub fn has_signs(&self) -> bool {
+        self.layers.iter().flat_map(|layer| &layer.lines).any(|line| line.sign.is_some())
     }
 }
 
@@ -273,6 +303,8 @@ mod tests {
             at,
             scale,
             code_background: false,
+            sign: None,
+            after: None,
         };
         decorations.set(1, "a", Vec::new(), vec![style(0, 150), style(6, 400)], rope.len_chars());
         let looks = decorations.line_looks(&rope);

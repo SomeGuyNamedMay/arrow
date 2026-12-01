@@ -11,7 +11,7 @@
 //!
 //! The panel is the example of a plugin with UI of its own.
 //! This is also the example of a plugin with UI of its own, through the
-//! host's `panels` interface (see `wit/arrow.wit`):
+//! host's `panels` interface (see `wit/panels.wit`):
 //!
 //! 1. `panels::open-panel` opens the panel, with a spec (title, where it goes,
 //!    how big) and its content: here, widgets. The host draws it, scrolls it

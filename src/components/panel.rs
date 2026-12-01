@@ -116,6 +116,7 @@ pub fn view<'a>(
         (_, false) => "click or Ctrl-w to focus",
         (Content::Menu(_), true) => "type to filter · Enter choose · Esc close",
         (Content::Tree(_), true) => "h j k l move · Enter open · Esc close",
+        (Content::List(_), true) => "j/k move · q close · Esc editor",
         (_, true) => "j/k scroll · q close · Esc editor",
     };
     let header = container(
@@ -149,6 +150,7 @@ pub fn view<'a>(
         // themselves.
         Content::Menu(menu) => menu.view().map(PanelMessage::Ui),
         Content::Tree(tree) => tree.view().map(PanelMessage::Ui),
+        Content::List(list) => list.view(focused),
     };
     let body = container(content)
         .width(Fill)

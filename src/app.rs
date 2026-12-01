@@ -67,6 +67,8 @@ pub struct App {
     terminal: Panel,
     /// The config's terminal settings revision the terminal has.
     terminal_revision: u64,
+    /// When the window will next wake for plugins' timers, if it's waiting.
+    timer_wake: Option<std::time::Instant>,
 }
 
 pub enum Message {
@@ -87,6 +89,8 @@ pub enum Message {
     Run(String),
     /// Typing in a panel's text area, or sending its text.
     Area(PanelMessage),
+    /// A plugin's timer may be due.
+    Tick,
 }
 
 /// What the editor-and-panels layout reports. Its own type because iced's
@@ -111,6 +115,7 @@ impl std::fmt::Debug for Message {
             Message::Focus(panel) => f.debug_tuple("Focus").field(panel).finish(),
             Message::Run(command) => f.debug_tuple("Run").field(command).finish(),
             Message::Area(_) => f.debug_tuple("Area").finish(),
+            Message::Tick => f.write_str("Tick"),
         }
     }
 }
@@ -175,6 +180,7 @@ impl App {
             areas: Areas::new(),
             terminal: Panel::new(terminal_config),
             terminal_revision: 0,
+            timer_wake: None,
         };
         let start = Task::perform(Session::start(WELCOME, true), |session| {
             Message::Done(Box::new(session), Vec::new())
@@ -200,6 +206,13 @@ impl App {
                 // Scrolling the focused panel asked for, done by iced.
                 for (id, scroll) in session.core.panels.take_scrolls() {
                     tasks.push(scroll_task(id, scroll));
+                }
+                // Wake for the next timer, unless already waking by then.
+                if let Some(due) = session.core.timers.next()
+                    && self.timer_wake.is_none_or(|wake| due < wake)
+                {
+                    self.timer_wake = Some(due);
+                    tasks.push(wake_at(due));
                 }
                 // Text areas follow their panels; then the cursor goes where
                 // plugins asked.
@@ -259,6 +272,12 @@ impl App {
                 }
             }
             Message::Area(PanelMessage::Ui(event)) => return self.update(Message::Ui(event)),
+            Message::Tick => {
+                self.timer_wake = None;
+                if !self.outputs.iter().any(|o| matches!(o, External::Timers)) {
+                    self.outputs.push(External::Timers);
+                }
+            }
         }
         tasks.push(self.pump());
         self.terminal.sync_size();
@@ -419,6 +438,22 @@ fn divider<'a>(rule: rule::Rule<'a>) -> Element<'a, Layout> {
     .into()
 }
 
+/// A message when `due` comes. A thread sleeps until then, so this needs no
+/// timer from the async runtime.
+fn wake_at(due: std::time::Instant) -> Task<Message> {
+    Task::perform(
+        async move {
+            let (done, wait) = iced::futures::channel::oneshot::channel();
+            std::thread::spawn(move || {
+                std::thread::sleep(due.saturating_duration_since(std::time::Instant::now()));
+                let _ = done.send(());
+            });
+            let _ = wait.await;
+        },
+        |()| Message::Tick,
+    )
+}
+
 /// Scroll a panel, as its keys asked.
 fn scroll_task(id: PanelId, scroll: Scroll) -> Task<Message> {
     /// Pixels in a line of panel text, near enough for scrolling by lines.
@@ -472,6 +507,7 @@ mod tests {
             areas: Areas::new(),
             terminal: Panel::new(TerminalConfig::default()),
             terminal_revision: 0,
+            timer_wake: None,
         };
         // The first key sends the session off in a task; the view falls back to
         // the frame it left behind.
@@ -522,6 +558,7 @@ mod tests {
             areas: Areas::new(),
             terminal: Panel::new(TerminalConfig::default()),
             terminal_revision: 0,
+            timer_wake: None,
         };
         // Drawn from the session, and from the frame while it's away.
         let _ = window.view();
@@ -579,6 +616,7 @@ mod tests {
             areas: Areas::new(),
             terminal: Panel::new(TerminalConfig::default()),
             terminal_revision: 0,
+            timer_wake: None,
         };
         let key = (id, "prompt".to_string());
         let sync = |window: &mut super::App| {

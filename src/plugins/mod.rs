@@ -1,6 +1,7 @@
 //! WebAssembly component plugins, run with wasmtime.
 //!
-//! Plugins target the `plugin` world in `wit/arrow.wit`. They define modes, add
+//! Plugins target the `plugin` world in `wit/world.wit` (its
+//! interfaces are the other files in `wit/`). They define modes, add
 //! commands, bind keys and subscribe to editor events. The editor itself only
 //! stores text and dots; all movement and editing behaviour, including keeping
 //! dots in place across edits and undo, comes from the bundled `core` plugin.
@@ -28,6 +29,7 @@ mod settings;
 mod snapshots;
 mod status;
 mod themes;
+mod timers;
 mod host_api;
 mod registry;
 
@@ -51,6 +53,7 @@ pub use settings::Settings;
 pub use self::arrow::plugin::status::{Segment, Side};
 pub use status::{Status, StatusLayout};
 pub use themes::Themes;
+pub use timers::Timers;
 /// The WIT types panels are described with, for the code that draws them.
 pub use self::arrow::plugin::types as ui_types;
 pub use registry::{Lookup, Registry};
@@ -77,7 +80,7 @@ const BUNDLED: &[(&str, &[u8], bool, &[&str])] = &[
     ("core", include_bytes!(concat!(env!("OUT_DIR"), "/arrow_core.wasm")), false, &[]),
     ("text-tools", include_bytes!(concat!(env!("OUT_DIR"), "/text_tools.wasm")), false, &[]),
     ("files", include_bytes!(concat!(env!("OUT_DIR"), "/files.wasm")), true, &[]),
-    ("git", include_bytes!(concat!(env!("OUT_DIR"), "/git.wasm")), false, &["git"]),
+    ("git", include_bytes!(concat!(env!("OUT_DIR"), "/git.wasm")), false, &["git", "claude"]),
     ("markdown", include_bytes!(concat!(env!("OUT_DIR"), "/markdown.wasm")), false, &[]),
     ("themes", include_bytes!(concat!(env!("OUT_DIR"), "/themes.wasm")), false, &[]),
     ("conceal", include_bytes!(concat!(env!("OUT_DIR"), "/conceal.wasm")), false, &[]),
@@ -179,6 +182,8 @@ pub struct Core {
     pub themes: Themes,
     /// Plugins' compiled syntax queries (WIT `syntax`).
     pub queries: crate::syntax::QueryCache,
+    /// Plugins' timers (see `timers`).
+    pub timers: Timers,
     /// Index of the config plugin: the only one that may change settings.
     pub config_plugin: Option<usize>,
     /// Commands provided by the app itself rather than a plugin (like `quit`), as
@@ -195,6 +200,11 @@ impl Core {
             app_commands,
             ..Self::default()
         }
+    }
+
+    /// Every open buffer, the current one first.
+    pub fn all_editors_mut(&mut self) -> impl Iterator<Item = &mut TextEditor> {
+        std::iter::once(&mut self.editor).chain(self.hidden.iter_mut().map(|b| &mut b.editor))
     }
 
     /// Forget a plugin's decorations in every buffer (it was disabled).
@@ -472,6 +482,7 @@ impl PluginHost {
             core.status.remove_all_of(index);
             core.themes.remove_all_of(index);
             core.remove_decorations_of(index);
+            core.timers.remove_all_of(index);
             format!("plugin `{}` failed and was disabled: {e:#}", plugin.name)
         });
         self.apply_permissions(core);
@@ -521,6 +532,9 @@ pub enum External {
     Focus(Option<PanelId>),
     /// The user clicked a status bar segment: run its command.
     Run(String),
+    /// Plugins' timers may be due: the session sends each due one to its
+    /// plugin.
+    Timers,
 }
 
 impl External {
@@ -529,7 +543,7 @@ impl External {
         match self {
             Self::Process(event) => core.processes.owner(event.id()),
             Self::Ui(event) => core.panels.owner(event.panel),
-            Self::Focus(_) | Self::Run(_) => None,
+            Self::Focus(_) | Self::Run(_) | Self::Timers => None,
         }
     }
 
@@ -538,7 +552,7 @@ impl External {
         match self {
             Self::Process(event) => Some(event.to_event()),
             Self::Ui(event) => Some(event.to_event()),
-            Self::Focus(_) | Self::Run(_) => None,
+            Self::Focus(_) | Self::Run(_) | Self::Timers => None,
         }
     }
 }

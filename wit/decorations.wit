@@ -1,0 +1,77 @@
+/// Decorations: how parts of the current buffer are drawn, without changing
+/// its text. Styles (a color from the theme, bold, a background), text drawn
+/// in place of other text ("conceal": `->` shown as `→`, `**` hidden), and
+/// bigger or shaded lines. Plugins use them for things like an inline
+/// Markdown preview, or Unicode symbols in source code.
+///
+/// Each plugin's decorations are kept in named layers, per buffer. Setting a
+/// layer replaces what it held. When the text changes, the host moves
+/// decorations after the change along with the text and drops the ones the
+/// change touched, so a plugin can recompute them in its own time (from a
+/// `buffer-changed` event, say). They go when the plugin is disabled.
+///
+/// Positions are character indices, end exclusive. Where decorations
+/// overlap, later layers, and later decorations within a layer, win.
+interface decorations {
+    use types.{role};
+
+    /// When concealed text is shown as it really is, so it can be edited.
+    enum reveal {
+        /// Never: it's always drawn as its replacement.
+        never,
+        /// While a dot is on one of its lines.
+        cursor-line,
+        /// While a dot touches it.
+        dot,
+    }
+
+    record decoration {
+        start: u32,
+        end: u32,
+        /// The text's color, from the theme. None: its syntax color.
+        role: option<role>,
+        bold: bool,
+        italic: bool,
+        underline: bool,
+        strikethrough: bool,
+        /// Drawn on the code background (theme slot `editor.code-background`).
+        code-background: bool,
+        /// Draw this instead of the text: "" hides it, "→" replaces it. Only
+        /// within a line: a newline is never concealed.
+        conceal: option<string>,
+        /// With `conceal`: pad the replacement with spaces to the width of
+        /// what it replaces, so the columns after it stay where they were.
+        pad: bool,
+        /// With `conceal`: when the real text shows instead.
+        reveal: reveal,
+    }
+
+    /// A little text in a color from the theme.
+    record line-text {
+        text: string,
+        role: role,
+    }
+
+    record line-style {
+        /// Any character on the line (its start, say). The style moves with it.
+        at: u32,
+        /// Text size, as a percentage of the editor's: 100 is normal, 150 half
+        /// as big again. From 50 to 300.
+        scale: u16,
+        /// Drawn on the code background, across the whole line.
+        code-background: bool,
+        /// A mark in the gutter, before the line number: "+" for a line
+        /// added since the last commit, say. One or two characters. While any
+        /// line of a buffer has one, the gutter makes room for them.
+        sign: option<line-text>,
+        /// Text drawn after the end of the line, which isn't part of the
+        /// buffer: who last changed the line, say.
+        after: option<line-text>,
+    }
+
+    /// Replace this plugin's layer `layer` (any name) in the current buffer.
+    /// Ranges outside the text are dropped.
+    set-layer: func(layer: string, decorations: list<decoration>, lines: list<line-style>);
+    /// Empty this plugin's layer in the current buffer.
+    clear-layer: func(layer: string);
+}

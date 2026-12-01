@@ -1,0 +1,33 @@
+/// Themes: the colors Arrow draws with. Any plugin may offer themes; the
+/// config plugin chooses which one is used (`config.use-theme`). The bundled
+/// themes plugin offers Rosé Pine ("rose-pine", "rose-pine-moon" and
+/// "rose-pine-dawn", the default) and the Catppuccin flavours
+/// ("catppuccin-latte", "catppuccin-frappe", "catppuccin-macchiato" and
+/// "catppuccin-mocha").
+interface themes {
+    use types.{rgb};
+
+    record theme {
+        /// Unique: a plugin can replace its own theme, not another's.
+        name: string,
+        /// A theme to start from: whatever this one leaves out comes from it
+        /// (it may be offered later, or by another plugin). None: Arrow's
+        /// defaults.
+        base: option<string>,
+        /// Colors by slot name, e.g. "editor.background", "panel.accent",
+        /// "terminal.ansi-1" (`color-slots` lists them all).
+        colors: list<tuple<string, rgb>>,
+        /// Colors for tree-sitter capture names, e.g. "keyword". A capture
+        /// without one of its own uses its parent's: "function.method"
+        /// falls back to "function".
+        syntax: list<tuple<string, rgb>>,
+    }
+
+    /// Offer a theme, or replace one this plugin offered. If it's the theme
+    /// in use (or one it starts from), the change shows straight away.
+    add-theme: func(theme: theme) -> result<_, string>;
+    /// The names of the themes offered so far.
+    list-themes: func() -> list<string>;
+    /// Every color slot's name.
+    color-slots: func() -> list<string>;
+}

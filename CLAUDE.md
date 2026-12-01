@@ -30,7 +30,9 @@ or the plugin API.
 ## Layout
 
 ```
-wit/arrow.wit            the plugin API (the contract between host and plugins)
+wit/                     the plugin API (the contract between host and plugins):
+                         one file per interface; world.wit has the package
+                         line (its version) and the `plugin` world
 build.rs                 builds plugins/* to wasm and copies them to OUT_DIR
 src/
   main.rs                module overview, main()
@@ -66,6 +68,9 @@ src/
   syntax/                tree-sitter: config.rs (languages, capture colors),
                          highlight.rs (colors for visible text), mod.rs (parsing)
   components/panel.rs    drawing a panel: flat widget list → tree → iced
+  components/list.rs     key-driven lists (`list-view`): moving, actions,
+                         keeping the highlight across new content
+  plugins/timers.rs      plugins' timers (`set-timer`), woken by `App`
   components/status_bar.rs  the status bar: host + plugin segments, `arrange`
   components/            widgets: text_editor/ (Editor storage + view),
                          menu.rs, tree_menu.rs, keys.rs (Kakoune key notation)
@@ -73,7 +78,9 @@ plugins/
   core/                  modes, motions, editing, dot shifting, merging, undo
   text-tools/            sort-lines, duplicate-line, count-words, event hooks
   files/                 ranger-style file manager, buffer list and switching
-  git/                   `git status` menu: the example user of the process API
+  git/                   git: jobs (running git), status panel, signs/hunks,
+                         diff buffers, commit, history, remote, blame,
+                         conflicts
   markdown/              Markdown previews: in a panel (the example user of
                          panels) and inline (src/inline.rs, of decorations)
   themes/                Rosé Pine and Catppuccin, through the themes API
@@ -144,7 +151,11 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
   plugin engine (50).
 - **Saving is the host's job.** `write` is an app command, next to `quit`, in
   `session/mod.rs`. Plugins can bind it or `run-command` it, but they can't
-  write files themselves. A buffer's name is its path relative to the working
+  write files themselves. So is reading files again: `reload` (`!` forces)
+  and `reload-all` (unmodified buffers only) use `write::reload_buffer`,
+  which `restore`s the text and marks it saved; git runs `reload-all` after
+  anything that changes files on disk. `open-file` (files plugin) takes
+  `path:line[:col]`. A buffer's name is its path relative to the working
   directory. Names in `*stars*` aren't files. Paths with `..` or absolute
   paths are refused. Writes go to a temporary file, which is then renamed over
   the target.
@@ -237,13 +248,27 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
   the MCP config file it wrote, which names `connect` with a random token),
   then copies lines between its stdio and the client's connection. The
   Claude plugin is bundled with programs `claude` and `arrow`.
+- **Timers** (`src/plugins/timers.rs`): `set-timer` keeps (plugin, name,
+  due) on `Core::timers`. After each `Message::Done`, `App` sleeps on a
+  thread until the earliest (`wake_at`, `App::timer_wake`) and sends
+  `Message::Tick`, which queues `External::Timers`; `Session::deliver` sends
+  each due one to its owner as `Event::Timer`. They're one-shot: plugins set
+  them again to repeat. Session tests fire them in `deliver_until`.
+- **Gutter signs and text after lines** are `LineStyle::sign` / `after`:
+  the editor view reserves a two-character sign column while any line has a
+  sign (`Decorations::has_signs`), and appends the after-text as an italic
+  span.
 - **Panels** (`src/plugins/panels.rs`, drawn by `src/components/panel.rs`):
   - **Where state lives:** panels are on `Core::panels`, because plugins
     change them during calls. Only the owner can change or close one; a
     disabled plugin's panels close. There are at most 8 per plugin and 10,000
     widgets per panel.
-  - **Content** (`panels::Content`) is widgets, a buffer, or a host-run `Menu`
-    or `TreeMenu`.
+  - **Content** (`panels::Content`) is widgets, a buffer, or a host-run `Menu`,
+    `TreeMenu` or `List`. A `List`'s keys go through `Panels::menu_key` like
+    a menu's (`j`/`k` move; its actions return `MenuKey::Chosen`; others fall
+    through to the panel's keys), and `set_content` carries the highlight
+    over (`List::keep_place`). `list` is a WIT keyword, so the variant is
+    `%list`.
   - **Menus are panels.** `open-menu` and `open-tree-menu` fill the menu slot
     (`Panels::open_slot`): one bottom panel, reused, so a new menu replaces
     the last, and focused. The menu itself still filters, moves and draws in
@@ -337,7 +362,9 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
 ## Common changes
 
 **Adding or changing a host function:**
-1. Edit `wit/arrow.wit`. Bump the `package arrow:plugin@x.y.z` version when the
+1. Edit the interface's file in `wit/` (a new interface gets a new file, and
+   an `import` in `wit/world.wit`). Bump the `package arrow:plugin@x.y.z`
+   version in `wit/world.wit` when the
    change breaks existing plugins.
 2. Implement it in `src/plugins/host_api.rs`, with state on `Core` or
    `Registry` (registry fields are private; add a method).

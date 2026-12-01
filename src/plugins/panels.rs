@@ -17,6 +17,7 @@
 //! [`Core`]: super::Core
 
 use super::{BufferId, Event, types};
+use crate::components::list::{Item as ListItem, Kind as ListKind, List, ListKey};
 use crate::components::keys::KeyPress;
 use crate::components::menu::{self, Menu, MenuItem, MenuSpec};
 use crate::components::tree_menu::{self, TreeMenu, TreeNode, TreeSpec};
@@ -64,6 +65,8 @@ pub enum Content {
     Menu(Menu),
     /// A tree menu, run by the host.
     Tree(TreeMenu),
+    /// A list driven by keys, run by the host.
+    List(List),
 }
 
 impl Content {
@@ -77,7 +80,29 @@ impl Content {
             types::PanelContent::Buffer(id) => Self::Buffer(id),
             types::PanelContent::Menu(spec) => Self::menu(spec),
             types::PanelContent::Tree(spec) => Self::tree(spec),
+            types::PanelContent::List(spec) => Self::list(spec),
         }
+    }
+
+    pub fn list(spec: types::ListView) -> Self {
+        let items = spec
+            .items
+            .into_iter()
+            .take(MAX_WIDGETS)
+            .map(|item| ListItem {
+                label: item.label,
+                value: item.value,
+                annotation: item.annotation,
+                role: item.role,
+                kind: match item.kind {
+                    types::ListItemKind::Item => ListKind::Item,
+                    types::ListItemKind::Header => ListKind::Header,
+                    types::ListItemKind::Text => ListKind::Text,
+                },
+            })
+            .collect();
+        let actions = spec.actions.into_iter().map(|a| (a.key, a.command, a.description)).collect();
+        Self::List(List::new(items, actions))
     }
 
     pub fn menu(spec: types::Menu) -> Self {
@@ -247,6 +272,11 @@ impl Panels {
         let Some(panel) = self.open.iter_mut().find(|p| p.id == id && p.owner == owner) else {
             return false;
         };
+        let mut content = content;
+        // A list redrawn keeps the user's place.
+        if let (Content::List(new), Content::List(old)) = (&mut content, &panel.content) {
+            new.keep_place(old);
+        }
         panel.content = content;
         panel.revision += 1;
         true
@@ -273,6 +303,11 @@ impl Panels {
                 };
                 (chosen, tree.is_open())
             }
+            Content::List(list) => match list.handle_key(press) {
+                ListKey::Run(command, value) => (Some((command, value)), true),
+                ListKey::Moved => (None, true),
+                ListKey::Unhandled => return MenuKey::NotAMenu,
+            },
             _ => return MenuKey::NotAMenu,
         };
         if !still_open {

@@ -1,0 +1,37 @@
+/// The status bar under the editor.
+///
+/// The host keeps the parts that change with every key itself: the message,
+/// the buffer's name, the cursor's position, the selections and the mode.
+/// Plugins add segments for what changes now and then: a git branch, a count
+/// of errors, a running build. Each plugin's segments are its own; they go
+/// when it is disabled. The user can reorder and hide any segment, built-in
+/// or not, from the config plugin (`config.set-status-layout`), by its full id:
+/// `<plugin>.<id>` for plugins' segments (e.g. "git.branch"), or `message`,
+/// `file`, `position`, `selections` and `mode` for the host's.
+interface status {
+    use types.{styled-span};
+
+    enum side { left, right }
+
+    record segment {
+        /// Unique among this plugin's segments; setting the same id again
+        /// replaces it.
+        id: string,
+        text: list<styled-span>,
+        side: side,
+        /// Which segments stay when the window is too narrow for them all
+        /// (higher stays longer), and how near the edge of its side a segment
+        /// sits (higher is nearer). The host's, laid out as Powerline does:
+        /// on the left mode 100 then file 85; on the right position 90 at
+        /// the edge, selections 60 inside it.
+        priority: s32,
+        /// Only shown while this buffer is current; none for always.
+        buffer: option<u32>,
+        /// A command run when the segment is clicked.
+        on-click: option<string>,
+    }
+
+    /// Show a segment, or replace this plugin's segment with the same id.
+    set-segment: func(segment: segment);
+    remove-segment: func(id: string);
+}

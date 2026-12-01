@@ -1,0 +1,40 @@
+/// The syntax tree the host keeps for highlighting, for plugins to query.
+///
+/// The host parses each buffer with the tree-sitter grammar its language
+/// calls for (`config.add-language`). Running queries over that tree is fast
+/// in the host and slow in a plugin, so plugins ask the host to run them and
+/// get back what matched: to find every `->` that really is an operator, say,
+/// rather than one inside a string.
+interface syntax {
+    /// What a query captured.
+    record capture {
+        /// The capture's name, without the `@`.
+        name: string,
+        /// Characters `start..end`, end exclusive.
+        start: u32,
+        end: u32,
+        /// The match's `#set!` properties (`(#set! conceal "→")` gives
+        /// ("conceal", some("→"))), those for this capture included.
+        properties: list<tuple<string, option<string>>>,
+    }
+
+    variant query {
+        /// A query file for the buffer's language, by name:
+        /// `<config>/queries/<language>/<name>.scm`. A missing file
+        /// captures nothing.
+        file(string),
+        /// A query written out, in tree-sitter's query language.
+        text(string),
+    }
+
+    /// The current buffer's language, if it has one.
+    language: func() -> option<string>;
+
+    /// Run a query over the current buffer's tree, between two character
+    /// indices (end exclusive). Compiled queries are kept, so asking again is
+    /// cheap. Nothing if the buffer has no language. An error if the query
+    /// doesn't compile, or if the text has changed since the tree was last
+    /// brought up to date; the host does that before every event, so ask from
+    /// an event (`buffer-changed`, say) rather than straight after an edit.
+    captures: func(query: query, start: u32, end: u32) -> result<list<capture>, string>;
+}

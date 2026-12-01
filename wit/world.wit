@@ -1,0 +1,33 @@
+// The plugin API: the contract between Arrow and its plugins.
+//
+// The package is spread over the files in this folder, one per
+// interface; this one names the package (bump its version when a
+// change breaks existing plugins) and the world plugins implement.
+package arrow:plugin@0.19.0;
+
+world plugin {
+    import editor;
+    import registry;
+    import ui;
+    import process;
+    import panels;
+    import status;
+    import config;
+    import themes;
+    import decorations;
+    import syntax;
+    use types.{event};
+
+    /// Called once when the plugin loads. Register modes, commands, keys and
+    /// hooks here.
+    export init: func();
+
+    /// Run one of the commands this plugin registered. `arg` is the typed
+    /// character for `takes-char` commands, the chosen item's value for a menu's
+    /// `on-select` command, or what another plugin passed to `run-command`.
+    export run-command: func(name: string, arg: option<string>);
+
+    /// Called for each event the plugin subscribed to. Edits made here don't
+    /// trigger further events.
+    export on-event: func(event: event);
+}

@@ -580,14 +580,17 @@ fn undo_on_a_large_buffer_restores_it_exactly() {
 
 // ----- Programs plugins run -----
 
-/// Play the window's part for programs' output: hand whatever has arrived to
-/// the session, until `done` or a timeout.
+/// Play the window's part for programs' output and plugins' timers: hand
+/// whatever has arrived (or is due) to the session, until `done` or a timeout.
 fn deliver_until(app: &mut App, done: impl Fn(&App) -> bool) -> bool {
     let start = std::time::Instant::now();
     while start.elapsed() < std::time::Duration::from_secs(20) {
         let mut events = Vec::new();
         while let Ok(event) = app.process_events.as_mut().unwrap().try_recv() {
             events.push(External::Process(event));
+        }
+        if app.core.timers.next().is_some_and(|due| due <= std::time::Instant::now()) {
+            events.push(External::Timers);
         }
         if !events.is_empty() {
             block_on(app.deliver(events));
@@ -622,18 +625,21 @@ fn the_git_plugin_runs_git_and_opens_a_changed_file() {
     let _remove = RemoveOnDrop(marker);
 
     let mut app = app("");
-    type_keys(&mut app, "<space>g");
-    // The command returns at once; git's output arrives afterwards.
-    assert_eq!(message(&app), "git status…");
-    assert!(deliver_until(&mut app, |app| app.core.panels.menu().is_some()), "{}", message(&app));
-    let item = menu_item(&app, marker);
-    assert_eq!((item.annotation.as_str(), item.detail.as_str()), ("??", "untracked"));
+    type_keys(&mut app, "<space>gg");
+    // The command returns at once; git's output arrives afterwards, as the
+    // status panel's rows.
+    assert!(
+        deliver_until(&mut app, |app| list_labels(app).iter().any(|l| l == marker)),
+        "{:?}",
+        list_labels(&app)
+    );
+    assert!(list_labels(&app).iter().any(|l| l.starts_with("Untracked (")));
     // Its program is forgotten once it has exited.
     assert!(app.core.processes.owner(1).is_none());
 
-    // Choosing it opens the file, through the files plugin's command.
-    type_keys(&mut app, marker);
-    type_keys(&mut app, "<ret>");
+    // Enter on a row runs `git-open` with its value: the file opens,
+    // through the files plugin's command.
+    run(&mut app, "git-open", &format!("N\t{marker}"));
     assert_eq!(app.core.editor.editor().name(), marker);
     assert_eq!(text(&app), "marked\n");
 }
@@ -859,12 +865,96 @@ fn the_git_plugin_shows_the_branch_and_clicking_it_runs_git_status() {
     // The plugin asked git at startup; its answer arrives as output.
     assert!(deliver_until(&mut app, |app| app.core.status.get("git.branch").is_some()));
     let segment = &app.core.status.get("git.branch").unwrap().spec;
-    assert!(segment.text[0].text.ends_with(&branch), "{:?} for {branch}", segment.text[0].text);
+    // "⎇ main", maybe with "↑2 ↓1" after it.
+    assert!(segment.text[0].text.contains(&branch), "{:?} for {branch}", segment.text[0].text);
     assert_eq!(segment.on_click.as_deref(), Some("git-status"));
 
-    // A click runs its command, as if typed.
+    // A click runs its command, as if typed: the status panel opens.
     block_on(app.deliver(vec![External::Run("git-status".into())]));
-    assert_eq!(message(&app), "git status…");
+    assert!(app.core.panels.iter().any(|p| matches!(p.content, crate::plugins::Content::List(_))));
+}
+
+/// The labels of the key-driven list in the focused panel.
+fn list_labels(app: &App) -> Vec<String> {
+    let panels = &app.core.panels;
+    let focused = panels.focused_id().and_then(|id| panels.get(id));
+    match focused.map(|p| &p.content) {
+        Some(crate::plugins::Content::List(list)) => list.labels(),
+        _ => Vec::new(),
+    }
+}
+
+#[test]
+fn the_git_status_panel_is_a_list_driven_by_keys() {
+    let mut app = app("");
+    if !deliver_until(&mut app, |app| app.core.status.get("git.branch").is_some()) {
+        return eprintln!("not a git repository here; skipping");
+    }
+    type_keys(&mut app, "<space>gg");
+    assert!(deliver_until(&mut app, |app| list_labels(app).iter().any(|l| l.starts_with("Head: "))), "{:?}", list_labels(&app));
+    // Its keys: c opens the commit panel, with the cursor in the message box.
+    type_keys(&mut app, "c");
+    let commit = app.core.panels.iter().find(|p| p.spec.title == "commit").map(|p| p.id);
+    assert!(commit.is_some(), "the commit panel opens");
+    assert_eq!(app.core.panels.take_input_focus(), [(commit.unwrap(), "message".to_string())]);
+    type_keys(&mut app, "<esc>q");
+}
+
+#[test]
+fn changes_are_marked_in_the_gutter_and_can_be_reset() {
+    let mut app = app("");
+    if !deliver_until(&mut app, |app| app.core.status.get("git.branch").is_some()) {
+        return eprintln!("not a git repository here; skipping");
+    }
+    // LICENSE is committed and never edited by Arrow's work.
+    run(&mut app, "open-file", "LICENSE");
+    let original = text(&app);
+    type_keys(&mut app, "ggOa new first line<esc>");
+    let signed = |app: &App| app.core.editor.editor().decorations().has_signs();
+    assert!(deliver_until(&mut app, signed), "the added line gets a sign");
+    let looks = app.core.editor.editor().decorations().line_looks(app.core.editor.editor().rope());
+    assert_eq!(looks[&0].sign.as_ref().map(|s| s.text.as_str()), Some("+"));
+
+    // Space g r puts it back as it's staged.
+    type_keys(&mut app, "gg<space>gr");
+    assert_eq!(text(&app), original);
+    assert!(deliver_until(&mut app, |app| !signed(app)), "and the sign goes");
+}
+
+#[test]
+fn files_reload_from_disk_unless_changed_in_the_editor() {
+    let dir = test_dir("reload");
+    let (a, b) = (format!("{dir}/a.txt"), format!("{dir}/b.txt"));
+    std::fs::write(&a, "one\n").unwrap();
+    std::fs::write(&b, "two\n").unwrap();
+    let mut app = app("");
+    run(&mut app, "open-file", &b);
+    type_keys(&mut app, "iedited <esc>");
+    run(&mut app, "open-file", &a);
+    // Both change on disk (a formatter, a git checkout…).
+    std::fs::write(&a, "ONE\n").unwrap();
+    std::fs::write(&b, "TWO\n").unwrap();
+    run(&mut app, "reload-all", "");
+    assert_eq!(text(&app), "ONE\n");
+    assert!(!modified(&app), "it matches its file again");
+    assert_eq!(message(&app), "reloaded 1 changed file");
+    // b has unsaved changes, so it's left alone; `reload !` throws them away.
+    run(&mut app, "open-file", &b);
+    assert_eq!(text(&app), "edited two\n");
+    run(&mut app, "reload", "");
+    assert!(message(&app).contains("unsaved changes"), "{}", message(&app));
+    run(&mut app, "reload", "!");
+    assert_eq!(text(&app), "TWO\n");
+}
+
+#[test]
+fn open_file_can_go_to_a_line_and_column() {
+    let mut app = app("");
+    run(&mut app, "open-file", "src/main.rs:3:4");
+    assert_eq!(app.core.editor.editor().name(), "src/main.rs");
+    assert_eq!(app.core.editor.editor().cursor_position(), (2, 3));
+    run(&mut app, "open-file", "src/main.rs:1");
+    assert_eq!(app.core.editor.editor().cursor_position(), (0, 0));
 }
 
 #[test]

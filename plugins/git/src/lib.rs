@@ -1,28 +1,42 @@
-//! `git status` in a menu: `<space>g` (or `:git-status`) lists the files with
-//! changes, and choosing one opens it.
+//! Git in Arrow, driven from the keyboard (`Space g` then a key):
 //!
-//! This is also the example of running a program from a plugin, through the
-//! host's `process` interface (see `wit/arrow.wit`):
+//! | keys | |
+//! |---|---|
+//! | `g` | the status panel: stage, unstage, discard, diff, commit, push… |
+//! | `c` | commit (a message box; Claude can draft the message) |
+//! | `d` / `o` | the current file's diff in a buffer / from a diff line, go to the code |
+//! | `n` / `N` | next / previous change in this file (marked in the gutter) |
+//! | `s` / `r` / `v` | stage / reset / preview the change under the cursor |
+//! | `l` / `h` | the log / this file's history |
+//! | `b` / `z` | branches / stashes |
+//! | `p` / `f` / `F` | push / pull / fetch |
+//! | `B` / `A` | who changed this line (shown after it) / the whole file's blame |
+//! | `1` / `2` / `3` | in a merge conflict: keep ours / theirs / both |
 //!
-//! 1. `process::spawn` starts the program and returns an id. The plugin has to
-//!    be allowed to run it; the host allows this bundled plugin `git`, and
-//!    other plugins are allowed programs by the user's config plugin.
-//! 2. The command returns straight away. Plugins only run when the host calls
-//!    them, so the program's output comes later, as `process-output` events,
-//!    sent only to the plugin that started it (no subscription needed).
-//! 3. One `process-exited` event follows the last output. Here, that is when
-//!    the collected output is turned into a menu.
+//! Everything goes through the `git` program (the `process` interface) and
+//! Arrow's UI: key-driven lists (`list-view`) for status, log, stashes and
+//! blame; gutter signs and text after lines (`decorations`) for changes and
+//! blame; a text area for the commit message; timers to notice commits made
+//! elsewhere. The modules:
 //!
-//! A longer conversation with a program, as a proof assistant needs, works the
-//! same way: keep the id, `process::write` each request to its stdin, and
-//! handle the replies as they arrive in `on-event`.
-//!
-//! It also shows the current branch in the status bar (`status::set-segment`),
-//! asked of git at startup and whenever `git-status` runs. Clicking it runs
-//! `git-status`. Outside a git repository there's no segment.
+//! - [`jobs`] runs git and hands each result to what was waiting for it;
+//! - [`status`]: the status panel and its actions;
+//! - [`signs`]: changes against the index, as gutter signs and hunks;
+//! - [`diff`]: diffs and commits as buffers;
+//! - [`commit`], [`history`] (log, branches, stashes), [`remote`], [`blame`],
+//!   [`conflicts`].
+
+mod blame;
+mod commit;
+mod conflicts;
+mod diff;
+mod history;
+mod jobs;
+mod remote;
+mod signs;
+mod status;
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 wit_bindgen::generate!({
     world: "plugin",
@@ -30,182 +44,352 @@ wit_bindgen::generate!({
 });
 
 use arrow::plugin::editor as ed;
-use arrow::plugin::process::{self, Command};
 use arrow::plugin::registry as reg;
-use arrow::plugin::status::{self, Segment, Side};
-use arrow::plugin::types::{Menu, MenuItem, OutputStream, Role, StyledSpan};
-use arrow::plugin::ui;
+use arrow::plugin::status as bar;
+use arrow::plugin::types::{EventKind, Role, StyledSpan};
 
-/// What a running git command has said so far, and what it was for.
-struct Run {
-    purpose: Purpose,
-    stdout: Vec<u8>,
-    stderr: Vec<u8>,
-}
+/// How often to look for changes made outside Arrow (a commit in the
+/// terminal, say).
+const POLL_MS: u32 = 3000;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Purpose {
-    /// `git status`, for the menu of changed files.
-    Status,
-    /// `git rev-parse`, for the branch in the status bar.
-    Branch,
+/// Everything the plugin keeps.
+#[derive(Default)]
+pub(crate) struct Git {
+    pub jobs: jobs::Jobs,
+    /// Whether the working directory is a repository (known after the first
+    /// status).
+    pub repo: Option<bool>,
+    pub status: status::Status,
+    pub signs: signs::Signs,
+    pub commit: commit::Commit,
+    pub history: history::History,
+    pub blame: blame::Blame,
+    /// A remote operation running: "pushing", "pulling", "fetching".
+    pub remote: Option<&'static str>,
+    /// The buffer last looked at, to notice switches.
+    pub buffer: Option<u32>,
 }
 
 thread_local! {
-    /// Runs in progress, by process id. Plugin state lasts as long as the
-    /// plugin, so it's here when the program's output arrives.
-    static RUNS: RefCell<HashMap<u32, Run>> = RefCell::new(HashMap::new());
+    static GIT: RefCell<Git> = RefCell::new(Git::default());
 }
 
-struct Git;
+/// The state, for one call into the plugin. Host calls made meanwhile never
+/// call back in, so it's never borrowed twice.
+fn with<R>(f: impl FnOnce(&mut Git) -> R) -> R {
+    GIT.with_borrow_mut(f)
+}
 
-impl Guest for Git {
+struct Plugin;
+
+/// (keys after `Space g`, command, description).
+const COMMANDS: &[(&str, &str, &str)] = &[
+    ("g", "git-status", "Git status: stage, unstage, discard, diff, commit"),
+    ("c", "git-commit", "Commit the staged changes"),
+    ("d", "git-diff", "The current file's changes, as a diff buffer"),
+    ("o", "git-diff-open", "In a diff, go to the code the cursor's line is about"),
+    ("n", "git-next-hunk", "Go to the next change in this file"),
+    ("N", "git-previous-hunk", "Go to the previous change in this file"),
+    ("s", "git-stage-hunk", "Stage the change under the cursor"),
+    ("r", "git-reset-hunk", "Undo the change under the cursor (back to what's staged)"),
+    ("v", "git-preview-hunk", "Show the change under the cursor"),
+    ("l", "git-log", "The commit log"),
+    ("h", "git-file-history", "The commits that changed this file"),
+    ("b", "git-branches", "Switch or create a branch"),
+    ("z", "git-stashes", "Stashes: apply, pop, drop, or stash the changes"),
+    ("p", "git-push", "Push the current branch"),
+    ("f", "git-pull", "Pull the current branch (fast-forward only)"),
+    ("F", "git-fetch", "Fetch from the remotes"),
+    ("B", "git-blame-line", "Show who last changed the cursor's line (again to stop)"),
+    ("A", "git-blame", "Blame the whole file, by commit"),
+    ("1", "git-keep-ours", "In a merge conflict, keep our side"),
+    ("2", "git-keep-theirs", "In a merge conflict, keep their side"),
+    ("3", "git-keep-both", "In a merge conflict, keep both sides"),
+];
+
+/// Commands the panels' keys run; not bound in the editor.
+const PANEL_COMMANDS: &[(&str, &str)] = &[
+    ("git-stage", "Stage a file (in the status panel)"),
+    ("git-unstage", "Unstage a file (in the status panel)"),
+    ("git-discard", "Throw away a file's changes (in the status panel)"),
+    ("git-open", "Open a file (in the status panel)"),
+    ("git-toggle-diff", "Show or hide a file's diff (in the status panel)"),
+    ("git-stage-all", "Stage everything"),
+    ("git-unstage-all", "Unstage everything"),
+    ("git-refresh", "Look at the repository again"),
+    ("git-show", "Show a commit as a diff buffer"),
+    ("git-switch", "Switch to a branch"),
+    ("git-new-branch", "Create a branch and switch to it"),
+    ("git-stash", "Stash the changes"),
+    ("git-stash-apply", "Apply a stash, keeping it"),
+    ("git-stash-pop", "Apply a stash and drop it"),
+    ("git-stash-drop", "Drop a stash"),
+    ("git-goto-line", "Go to a line of the blamed file"),
+    ("git-commit-amend", "Amend the last commit instead (again to stop)"),
+    ("git-commit-draft", "Ask Claude Code to draft the commit message"),
+    ("git-commit-focus", "Type the commit message"),
+];
+
+impl Guest for Plugin {
     fn init() {
-        reg::register_command(
-            "git-status",
-            "List files with changes (git status) and open the one chosen",
-            false,
-        );
-        if let Err(error) = reg::bind_key("normal", "<space>g", "git-status") {
-            ed::message(&format!("git: {error}"));
+        for (keys, command, description) in COMMANDS {
+            reg::register_command(command, description, false);
+            if let Err(error) = reg::bind_key("normal", &format!("<space>g{keys}"), command) {
+                ed::message(&format!("git: {error}"));
+            }
         }
-        start(Purpose::Branch);
+        for (command, description) in PANEL_COMMANDS {
+            reg::register_command(command, description, false);
+        }
+        let _ = reg::name_prefix("normal", "<space>g", "git");
+        commit::define_mode();
+        for kind in [EventKind::Startup, EventKind::BufferChanged, EventKind::SelectionChanged, EventKind::CommandExecuted] {
+            reg::subscribe(kind);
+        }
     }
 
-    fn run_command(name: String, _arg: Option<String>) {
-        if name == "git-status" {
-            start(Purpose::Status);
-            // The branch may have changed since; check it too.
-            start(Purpose::Branch);
-        }
+    fn run_command(name: String, arg: Option<String>) {
+        with(|g| command(g, &name, arg.unwrap_or_default()));
     }
 
     fn on_event(event: Event) {
-        match event {
-            Event::ProcessOutput(output) => RUNS.with(|runs| {
-                if let Some(run) = runs.borrow_mut().get_mut(&output.id) {
-                    match output.stream {
-                        OutputStream::Stdout => run.stdout.extend(output.data),
-                        OutputStream::Stderr => run.stderr.extend(output.data),
-                    }
+        with(|g| match event {
+            Event::Startup => {
+                status::refresh(g);
+                reg::set_timer("poll", POLL_MS);
+            }
+            Event::BufferChanged => {
+                // Wait for a pause in typing before diffing.
+                reg::set_timer("signs", 150);
+                if g.blame.line {
+                    reg::set_timer("blame", 700);
                 }
-            }),
+            }
+            Event::SelectionChanged(_) => blame::show_line(g),
+            Event::CommandExecuted(name) => {
+                if name == "write" {
+                    status::refresh(g);
+                }
+                // A command may have switched buffers.
+                if g.buffer != Some(ed::get_buffer_id()) {
+                    buffer_switched(g);
+                }
+            }
+            Event::Timer(name) => match name.as_str() {
+                "poll" => {
+                    status::refresh(g);
+                    reg::set_timer("poll", POLL_MS);
+                }
+                "signs" => {
+                    signs::update(g);
+                    conflicts::update();
+                }
+                "blame" => blame::refresh(g),
+                _ => {}
+            },
+            Event::ProcessOutput(output) => g.jobs.output(output),
             Event::ProcessExited(exit) => {
-                let Some(run) = RUNS.with(|runs| runs.borrow_mut().remove(&exit.id)) else {
-                    return;
-                };
-                let stdout = String::from_utf8_lossy(&run.stdout);
-                match (run.purpose, exit.code == Some(0)) {
-                    (Purpose::Status, true) => show_changes(&stdout),
-                    (Purpose::Status, false) => {
-                        let error = String::from_utf8_lossy(&run.stderr);
-                        let first = error.lines().next().unwrap_or("git status failed");
-                        ed::message(&format!("git: {first}"));
-                    }
-                    (Purpose::Branch, true) => show_branch(stdout.trim()),
-                    // Not a git repository (or no git): no branch to show.
-                    (Purpose::Branch, false) => status::remove_segment("branch"),
+                if let Some((then, result)) = g.jobs.exited(exit) {
+                    finished(g, then, result);
                 }
+            }
+            Event::Ui(ui) => {
+                commit::ui_event(g, ui.clone());
+                history::ui_event(g, ui);
             }
             _ => {}
-        }
+        });
     }
 }
 
-export!(Git);
+export!(Plugin);
 
-/// Start git for `purpose`.
-fn start(purpose: Purpose) {
-    let args: &[&str] = match purpose {
-        // `--short` paths are relative to the working directory, which is
-        // where the file manager opens files from.
-        Purpose::Status => &["-c", "color.status=false", "status", "--short", "--untracked-files=all"],
-        Purpose::Branch => &["rev-parse", "--abbrev-ref", "HEAD"],
-    };
-    let command = Command {
-        program: "git".to_string(),
-        args: args.iter().map(|arg| arg.to_string()).collect(),
-        cwd: None,
-        env: Vec::new(),
-    };
-    match process::spawn(&command) {
-        Ok(id) => {
-            let run = Run {
-                purpose,
-                stdout: Vec::new(),
-                stderr: Vec::new(),
-            };
-            RUNS.with(|runs| runs.borrow_mut().insert(id, run));
-            if purpose == Purpose::Status {
-                ed::message("git status…");
+fn command(g: &mut Git, name: &str, arg: String) {
+    match name {
+        "git-status" => status::open(g),
+        "git-stage" => status::stage(g, &arg),
+        "git-unstage" => status::unstage(g, &arg),
+        "git-discard" => status::discard(g, &arg),
+        "git-open" => status::open_file(&arg),
+        "git-toggle-diff" => status::toggle_diff(g, &arg),
+        "git-stage-all" => jobs::git(g, &["add", "-A"], None, jobs::Then::changed("staged everything")),
+        "git-unstage-all" => jobs::git(g, &["reset", "-q"], None, jobs::Then::changed("unstaged everything")),
+        "git-refresh" => status::refresh(g),
+        "git-commit" => commit::open(g),
+        "git-commit-amend" => commit::toggle_amend(g),
+        "git-commit-draft" => commit::draft(g),
+        "git-commit-focus" => commit::focus(g),
+        "git-diff" => diff::file(g),
+        "git-diff-open" => diff::open_line(),
+        "git-show" => diff::commit(g, &arg),
+        "git-next-hunk" => signs::step(g, true),
+        "git-previous-hunk" => signs::step(g, false),
+        "git-stage-hunk" => signs::stage(g),
+        "git-reset-hunk" => signs::reset(g),
+        "git-preview-hunk" => signs::preview(g),
+        "git-log" => history::log(g, None),
+        "git-file-history" => match file_name() {
+            Some(file) => history::log(g, Some(file)),
+            None => ed::message("git: this buffer isn't a file"),
+        },
+        "git-branches" => history::branches(g),
+        "git-switch" => history::switch(g, &arg),
+        "git-new-branch" => history::new_branch(g),
+        "git-stashes" => history::stashes(g),
+        "git-stash" => jobs::git(g, &["stash", "push", "--include-untracked"], None, jobs::Then::worktree("stashed the changes")),
+        "git-stash-apply" => history::stash(g, "apply", &arg),
+        "git-stash-pop" => history::stash(g, "pop", &arg),
+        "git-stash-drop" => history::stash(g, "drop", &arg),
+        "git-push" => remote::run(g, remote::Kind::Push),
+        "git-pull" => remote::run(g, remote::Kind::Pull),
+        "git-fetch" => remote::run(g, remote::Kind::Fetch),
+        "git-blame-line" => blame::toggle_line(g),
+        "git-blame" => blame::panel(g),
+        "git-goto-line" => blame::goto_line(&arg),
+        "git-keep-ours" => conflicts::keep(conflicts::Side::Ours),
+        "git-keep-theirs" => conflicts::keep(conflicts::Side::Theirs),
+        "git-keep-both" => conflicts::keep(conflicts::Side::Both),
+        _ => {}
+    }
+    update_segments(g);
+}
+
+/// A job finished: hand its result to whatever was waiting for it.
+fn finished(g: &mut Git, then: jobs::Then, result: jobs::Output) {
+    use jobs::Then;
+    match then {
+        Then::Status => status::parsed(g, &result),
+        Then::Index(path) => signs::index_loaded(g, path, &result),
+        Then::InlineDiff(value) => status::diff_loaded(g, value, &result),
+        Then::Changed { message, worktree } => {
+            if result.ok() {
+                ed::message(&message);
+            } else {
+                ed::message(&format!("git: {}", result.error()));
             }
+            if worktree {
+                // Files changed on disk: open buffers follow, unless they
+                // have unsaved changes.
+                ed::run_command("reload-all", None);
+            }
+            g.signs.forget_index();
+            status::refresh(g);
         }
-        // The branch is a nicety: say nothing if git can't run.
-        Err(error) if purpose == Purpose::Status => ed::message(&format!("git: {error}")),
-        Err(_) => {}
+        Then::DiffBuffer(name) => diff::loaded(&name, &result),
+        Then::Commit => commit::committed(g, &result),
+        Then::LastMessage => commit::last_message(g, &result),
+        Then::DraftDiff => commit::draft_with(g, &result),
+        Then::Draft => commit::drafted(g, &result),
+        Then::Log(file) => history::log_loaded(g, file, &result),
+        Then::Branches => history::branches_loaded(&result),
+        Then::Stashes => history::stashes_loaded(g, &result),
+        Then::Remote(kind) => remote::finished(g, kind, &result),
+        Then::Blame(path) => blame::loaded(g, path, &result),
+    }
+    update_segments(g);
+}
+
+/// When the current buffer changes: its signs, conflicts and blame.
+fn buffer_switched(g: &mut Git) {
+    g.buffer = Some(ed::get_buffer_id());
+    signs::update(g);
+    conflicts::update();
+    if g.blame.line {
+        blame::refresh(g);
     }
 }
 
-/// Show the branch in the status bar: on the left, between the mode and the
-/// file name, as Powerline does.
-fn show_branch(branch: &str) {
-    // A detached HEAD reports "HEAD".
-    let name = if branch == "HEAD" { "detached" } else { branch };
-    status::set_segment(&Segment {
-        id: "branch".to_string(),
-        text: vec![StyledSpan {
-            text: format!("⎇ {name}"),
-            role: Role::Accent,
-            bold: false,
-            italic: false,
-            monospace: true,
-            strikethrough: false,
-            link: None,
-        }],
-        side: Side::Left,
-        // After the mode (100), before the file name (85).
-        priority: 90,
-        buffer: None,
-        on_click: Some("git-status".to_string()),
-    });
+/// The current buffer's file, if it's a file (not `*scratch*`, say).
+pub(crate) fn file_name() -> Option<String> {
+    let name = ed::get_buffer_name();
+    let special = name.starts_with('*') && name.ends_with('*');
+    (!name.is_empty() && !special).then(|| name.replace('\\', "/"))
 }
 
-/// Open a menu of the changed files. Choosing one runs the files plugin's
-/// `open-file` with its path.
-fn show_changes(status: &str) {
-    let items: Vec<MenuItem> = status.lines().filter_map(change).collect();
-    if items.is_empty() {
-        ed::message("git: nothing changed");
-        return;
+/// The branch on the left of the status bar, and what a remote operation is
+/// doing on the right.
+pub(crate) fn update_segments(g: &Git) {
+    match (&g.status.branch, g.repo) {
+        (Some(branch), Some(true)) => {
+            let mut text = format!("⎇ {}", branch.name);
+            if branch.ahead > 0 {
+                text.push_str(&format!(" ↑{}", branch.ahead));
+            }
+            if branch.behind > 0 {
+                text.push_str(&format!(" ↓{}", branch.behind));
+            }
+            bar::set_segment(&bar::Segment {
+                id: "branch".to_string(),
+                text: vec![span(&text, Role::Accent)],
+                side: bar::Side::Left,
+                // After the mode (100), before the file name (85).
+                priority: 90,
+                buffer: None,
+                on_click: Some("git-status".to_string()),
+            });
+        }
+        _ => bar::remove_segment("branch"),
     }
-    ed::message(&format!("git: {} changed", items.len()));
-    ui::open_menu(&Menu {
-        prompt: "git".to_string(),
-        input: String::new(),
-        items,
-        on_select: "open-file".to_string(),
-    });
+    match g.remote.or(g.commit.drafting.then_some("drafting a message")) {
+        Some(doing) => bar::set_segment(&bar::Segment {
+            id: "busy".to_string(),
+            text: vec![span(&format!("git: {doing}…"), Role::Warning)],
+            side: bar::Side::Right,
+            priority: 40,
+            buffer: None,
+            on_click: None,
+        }),
+        None => bar::remove_segment("busy"),
+    }
 }
 
-/// One line of `git status --short`: two status letters, a space, the path
-/// (or `old -> new` for a rename).
-fn change(line: &str) -> Option<MenuItem> {
-    let code = line.get(..2)?;
-    let path = line.get(3..)?;
-    let path = path.rsplit(" -> ").next()?.trim_matches('"');
-    let detail = match code.trim() {
-        "M" | "MM" | "AM" => "modified",
-        "A" => "added",
-        "D" => "deleted",
-        "R" | "RM" => "renamed",
-        "??" => "untracked",
-        "UU" | "AA" | "DD" => "conflict",
-        _ => "changed",
+pub(crate) fn span(text: &str, role: Role) -> StyledSpan {
+    StyledSpan {
+        text: text.to_string(),
+        role,
+        bold: false,
+        italic: false,
+        monospace: false,
+        strikethrough: false,
+        link: None,
+    }
+}
+
+/// The character index each line of `text` starts at.
+pub(crate) fn line_starts(text: &str) -> Vec<u32> {
+    let mut starts = vec![0];
+    let mut at = 0u32;
+    for c in text.chars() {
+        at += 1;
+        if c == '\n' {
+            starts.push(at);
+        }
+    }
+    starts
+}
+
+/// Put the cursor at the start of line `line` (from 0) of the current buffer.
+pub(crate) fn go_to_line(line: usize) {
+    let text = ed::slice(0, ed::len());
+    let starts = line_starts(&text);
+    let at = starts.get(line).or(starts.last()).copied().unwrap_or(0);
+    let at = at.min(ed::len().saturating_sub(1));
+    ed::set_selection(arrow::plugin::types::Selection { anchor: at, cursor: at });
+}
+
+/// "3 days ago" for a Unix time.
+pub(crate) fn ago(seconds: i64) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(seconds, |d| d.as_secs() as i64);
+    let delta = (now - seconds).max(0);
+    let (amount, unit) = match delta {
+        0..60 => return "just now".to_string(),
+        60..3600 => (delta / 60, "minute"),
+        3600..86_400 => (delta / 3600, "hour"),
+        86_400..2_592_000 => (delta / 86_400, "day"),
+        2_592_000..31_536_000 => (delta / 2_592_000, "month"),
+        _ => (delta / 31_536_000, "year"),
     };
-    Some(MenuItem {
-        label: path.to_string(),
-        value: path.to_string(),
-        annotation: code.trim().to_string(),
-        detail: detail.to_string(),
-    })
+    format!("{amount} {unit}{} ago", if amount == 1 { "" } else { "s" })
 }

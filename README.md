@@ -55,7 +55,8 @@ first, then act, and every command acts at every dot at once.
 | `Space b` | switch between open buffers |
 | `Ctrl-s` or `:write` | save the buffer to its file |
 | `Space k` | close the current buffer (refused if it has unsaved changes; `:discard-buffer` closes it anyway) |
-| `Space g` | list the files git reports as changed, and open one |
+| `Space g` … | git (see [Git](#git)): `g` status, `c` commit, `n`/`N` next/previous change… |
+| `:reload`, `:reload-all` | read the file again from disk (`reload !` throws away unsaved changes) |
 | `Space m` | preview the current Markdown file in a panel beside it (again to close) |
 | `Space M` | turn the inline Markdown preview off or on (see below) |
 | `Space i` | open the Claude Code panel and type a message (see below) |
@@ -197,6 +198,49 @@ The colors come from the theme in use (see [Themes](#themes)).
 The language follows the buffer's file extension, and the tree is updated
 incrementally as you edit.
 
+### Git
+
+Everything git is under `Space g`, then one key:
+
+| keys | |
+|---|---|
+| `g` | the status panel (below) |
+| `c` | commit: a box for the message, with what's staged |
+| `d` | the current file's changes since the last commit, as a diff buffer |
+| `o` | on a line of a diff, go to the code it's about |
+| `n` / `N` | next / previous change in this file |
+| `s` / `r` / `v` | stage / reset / preview the change under the cursor |
+| `l` / `h` | the log / this file's history (Enter shows a commit) |
+| `b` | switch branch, or create one |
+| `z` | stashes: apply, pop, drop, or stash the changes |
+| `p` / `f` / `F` | push / pull (fast-forward only) / fetch |
+| `B` | show who last changed the cursor's line, after it (again to stop) |
+| `A` | the whole file's blame, by commit |
+| `1` / `2` / `3` | in a merge conflict: keep ours / theirs / both |
+
+**The status panel** lists the branch (with how far ahead of and behind its
+upstream it is) and the files that are conflicted, staged, changed and
+untracked. `j`/`k` move, and the keys it lists at the top act on the
+highlighted file: `s` stage, `u` unstage, `x` discard (twice, since it can't
+be undone), Enter open, `=` show its diff inline, `c` commit, `S`/`U` stage
+or unstage everything, `P` push, `F` pull, `f` fetch, `b` branches, `l` log,
+`z` stash, `Z` stashes, `r` refresh.
+
+**Changes are marked in the gutter** as you type: `+` added, `~` changed, `_`
+removed below. They compare the buffer, unsaved changes included, with
+what's staged, so staging a change (`Space g s`) clears its mark.
+
+**Committing:** `Ctrl-Enter` in the message box commits. `a` switches to
+amending the last commit (its message comes into the box); `d` asks Claude
+Code to draft a message from the staged diff, if it's installed.
+
+**Staying in step:** the status bar's branch segment shows `↑`/`↓` counts, and
+Arrow looks at the repository every few seconds, so commits made in the
+terminal show up. After a checkout, pull, stash or discard, open buffers are
+reloaded from disk, unless they have unsaved changes. Git never waits for a
+password (it fails with a message instead); on Windows, Git Credential
+Manager asks in its own window.
+
 ### Concealing symbols
 
 Like Vim's `conceal`, the bundled conceal plugin draws text as something
@@ -285,7 +329,8 @@ random token from that config can connect.
 ## Writing plugins
 
 A plugin is a WebAssembly component for the `plugin` world in
-[`wit/arrow.wit`](wit/arrow.wit). It can:
+[`wit/world.wit`](wit/world.wit), whose interfaces each have a file
+in [`wit/`](wit). It can:
 
 - read and change the text and the dots, open, switch and close buffers, and
   see which have unsaved changes;
@@ -301,6 +346,8 @@ A plugin is a WebAssembly component for the `plugin` world in
   the user allows it (see below);
 - show UI of their own in panels beside or below the editor (see below);
 - add segments to the status bar (see below);
+- set timers (`set-timer`), which come back as `timer` events: to look again
+  later, or to wait for a pause in typing;
 - change how parts of a buffer are drawn, with decorations (see below);
 - query the syntax tree the editor keeps for each buffer (see below).
 
@@ -327,6 +374,13 @@ of the window, showing either widgets or a buffer's text. The widgets are:
 - one-line text inputs, and text areas of several lines (Enter starts a new
   line, `Ctrl-Enter` sends the text and empties the box). `focus-input` puts
   the cursor in either, ready to type.
+
+A panel can also show a **list driven by keys** (`list-view`), which Arrow
+runs like a menu: rows that are items, section headers and lines of text;
+`j`/`k` (and the arrows, `g`/`G`, PageUp/PageDown) move over the items; and
+keys the plugin names (`s`, `<ret>`…) run its commands with the highlighted
+row's value. New content keeps the highlight on the same row, so a plugin
+can redraw after every change. The git status panel is one.
 
 Arrow draws the panel in its own colors, and plugins don't draw anything
 themselves. Because WIT can't describe a tree directly, a panel's widgets are
@@ -402,8 +456,8 @@ when the plugin asks for it by bare name. A path allows exactly that file. A
 plugin that is disabled after a crash has its programs stopped. The name
 `arrow` means Arrow's own executable, for its helpers (`arrow mcp-bridge`).
 
-[`plugins/git`](plugins/git) is a small example: `Space g` runs `git status`
-and lists the changed files in a menu to open.
+[`plugins/git`](plugins/git) is the big example: every git operation is a
+program run, whose output comes back as events (see its `jobs` module).
 
 ### Decorations
 
@@ -417,7 +471,9 @@ its text. A decoration covers a range of characters and can:
 - say when concealed text shows as it really is: never, while a dot is on
   its line, or while a dot touches it.
 
-Line styles make a whole line bigger (`scale`, a percentage) or shade it.
+Line styles make a whole line bigger (`scale`, a percentage) or shade it,
+put a sign in the gutter before its number (git's `+` and `~`), or show
+text after its end that isn't part of the buffer (git blame).
 Each plugin's decorations live in named layers per buffer, and setting a
 layer replaces it. When the text changes, the editor moves decorations along
 with it and drops the ones the change touched, so the plugin can recompute

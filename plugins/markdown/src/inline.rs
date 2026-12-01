@@ -214,6 +214,8 @@ impl<'a> Builder<'a> {
             at: self.chars[at],
             scale,
             code_background,
+            sign: None,
+            after: None,
         });
     }
 

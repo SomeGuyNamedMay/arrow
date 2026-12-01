@@ -1,0 +1,58 @@
+/// Configuring Arrow. Only the config plugin may call these; any other plugin
+/// gets an error.
+///
+/// The config plugin is `config.wasm` in the user config directory. Arrow
+/// loads it after the bundled plugins and before the user's others, so in its
+/// `init` it can change anything they set up (rebinding keys, say), and grant
+/// the others permission to run programs before they load. It's an ordinary
+/// plugin otherwise: it can bind keys, add commands and subscribe to events,
+/// and change settings later, from its commands.
+///
+/// Without a config plugin, Arrow uses its defaults.
+interface config {
+
+    /// A language to highlight with a tree-sitter grammar.
+    record language {
+        name: string,
+        /// File extensions, without the dot, e.g. ["rs"].
+        extensions: list<string>,
+        /// The grammar, `<config>/grammars/<grammar>.wasm`. Default: the name.
+        grammar: option<string>,
+        /// The highlights query, relative to the config directory. Default:
+        /// `queries/<name>/highlights.scm`.
+        highlights: option<string>,
+    }
+
+    record terminal-settings {
+        /// The program to run. None: powershell.exe on Windows, $SHELL elsewhere.
+        shell: option<string>,
+        args: list<string>,
+        /// Height of the panel, in lines (3 to 200).
+        rows: u16,
+    }
+
+    /// Add a language, or replace the one with the same name.
+    add-language: func(language: language) -> result<_, string>;
+
+    /// Draw with this theme (see the `themes` interface). It may be offered
+    /// by a plugin that loads after the config plugin, so an unknown name is
+    /// not an error here; Arrow reports it once every plugin has loaded.
+    /// Default: "rose-pine-dawn", from the bundled themes plugin.
+    use-theme: func(name: string) -> result<_, string>;
+
+    /// The terminal's shell and height. A new shell starts with these.
+    set-terminal: func(settings: terminal-settings) -> result<_, string>;
+
+    /// Arrange the status bar: segments by full id ("mode", "file",
+    /// "position", "selections", "message", or "<plugin>.<id>"). `left` runs
+    /// from the left edge, `right` ends at the right edge, `hide` are left
+    /// out; others keep their own side and priority.
+    set-status-layout: func(left: list<string>, right: list<string>, hide: list<string>) -> result<_, string>;
+
+    /// Let the plugin with this name (its file name without .wasm, or a
+    /// bundled plugin's name) start these programs through the `process`
+    /// interface. A bare name allows that program from the PATH, a path
+    /// exactly that file, and "*" any program. Replaces what was allowed
+    /// before; a bundled plugin keeps its own.
+    allow-programs: func(plugin: string, programs: list<string>) -> result<_, string>;
+}

@@ -1,0 +1,21 @@
+/// The host's user interface.
+interface ui {
+    use types.{menu, tree-menu, tree-node};
+
+    /// Show a menu in a panel at the bottom of the window and give it the keys:
+    /// a shorthand for `open-panel` with `menu` content. It replaces any menu
+    /// or tree menu opened this way, by any plugin, so there is only ever one.
+    /// Choosing an item runs the menu's `on-select` command with its value;
+    /// Escape closes it without running anything.
+    open-menu: func(menu: menu);
+
+    /// Show a tree menu the same way as `open-menu`. Choosing a leaf runs its
+    /// `on-select` command with the leaf's value; Escape closes it.
+    open-tree-menu: func(menu: tree-menu);
+
+    /// Add children to this plugin's tree menus, usually in answer to
+    /// `on-expand`. `parent` is the branch being filled in (none for the top
+    /// level); it is marked complete even if `nodes` is empty. Nodes already
+    /// present are kept.
+    add-tree-nodes: func(parent: option<string>, nodes: list<tree-node>);
+}

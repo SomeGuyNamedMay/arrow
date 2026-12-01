@@ -1,0 +1,22 @@
+/// Panels: plugin UI beside or below the editor.
+///
+/// A panel shows either widgets (text, rows and columns, buttons, text boxes)
+/// or a buffer's text. The host draws it, scrolls it and gives it the keys
+/// when focused; the plugin describes what's in it and hears what the user
+/// does through `ui` events. Ctrl-w moves the keys between the editor and the
+/// panels.
+interface panels {
+    use types.{panel-spec, panel-content};
+
+    /// Open a panel and return its id.
+    open-panel: func(spec: panel-spec, content: panel-content) -> u32;
+    /// Replace what a panel shows. False if it's gone, or isn't this plugin's.
+    set-panel-content: func(panel: u32, content: panel-content) -> bool;
+    /// Give a panel the keys, or with none, give them back to the editor.
+    focus-panel: func(panel: option<u32>);
+    /// Give a panel the keys and put the cursor in one of its inputs or text
+    /// areas, ready to type. False if the panel is gone or isn't this
+    /// plugin's.
+    focus-input: func(panel: u32, widget: string) -> bool;
+    close-panel: func(panel: u32);
+}

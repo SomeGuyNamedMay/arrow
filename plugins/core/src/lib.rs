@@ -8,7 +8,7 @@
 //! resizing dots, shifting every dot when the text changes ([`edit`]), merging
 //! dots that overlap, keeping a final newline, and undo history (one per buffer;
 //! the yank register is shared, so text can be copied between buffers). It uses the same
-//! `editor` and `registry` interfaces (`wit/arrow.wit`) any other plugin uses, so a
+//! `editor` and `registry` interfaces (`wit/editor.wit`, `wit/registry.wit`) any other plugin uses, so a
 //! plugin loaded later can replace any of these commands or bindings.
 //!
 //! How it stays fast on big buffers and with many dots:
