@@ -135,9 +135,11 @@ impl Syntax {
     /// once, and the buffer is left unhighlighted.
     pub fn update(&mut self, buffer: BufferId, editor: &mut TextEditor) -> Result<(), String> {
         let edits = editor.editor_mut().take_edits();
-        let name = editor.editor().name().to_string();
+        // Performance: this runs before every plugin event, and the name
+        // rarely changes, so compare it borrowed and only copy it when it did.
         let known = self.buffers.get(&buffer).and_then(|b| b.name.as_deref());
-        if known != Some(name.as_str()) {
+        if known != Some(editor.editor().name()) {
+            let name = editor.editor().name().to_string();
             let config = self.languages.for_buffer(&name).cloned();
             self.buffers.insert(
                 buffer,

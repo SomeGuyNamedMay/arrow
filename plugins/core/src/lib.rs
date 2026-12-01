@@ -541,6 +541,7 @@ const NORMAL_BINDINGS: &[(&str, &str)] = &[
     ("<c-s>", "write"),
     ("<c-t>", "terminal"),
     ("<a-t>", "terminal-toggle"),
+    ("<space>t", "terminal"),
     ("<c-w>", "panel-focus"),
 ];
 

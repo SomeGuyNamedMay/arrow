@@ -25,6 +25,9 @@ pub struct Commit {
     pub drafting: bool,
     /// The last error, shown in the panel.
     note: Option<String>,
+    /// Ctrl-Enter was pressed with nothing staged, and the panel offered to
+    /// stage everything: the next Ctrl-Enter does, then commits.
+    offer_stage_all: bool,
 }
 
 pub fn define_mode() {
@@ -62,12 +65,19 @@ fn redraw(g: &mut Git) {
     }
 }
 
+/// The paths staged, as of the last status.
+fn staged(g: &Git) -> Vec<&str> {
+    g.status.entries.iter().filter(|e| e.section == 'S').map(|e| e.path.as_str()).collect()
+}
+
 fn content(g: &Git) -> PanelContent {
-    let staged: Vec<&str> = g.status.entries.iter().filter(|e| e.section == 'S').map(|e| e.path.as_str()).collect();
+    let staged = staged(g);
     let title = if g.commit.amend { "Amend the last commit" } else { "Commit" };
     let summary = match staged.len() {
         0 if g.commit.amend => "Nothing new staged: only the message changes.".to_string(),
-        0 => "Nothing is staged yet (s in the status panel, Space g s for one change).".to_string(),
+        0 => "Nothing is staged yet: Ctrl-Enter offers to stage everything (or s in the status panel, \
+              :git-stage-hunk for one change)."
+            .to_string(),
         n => format!("{n} file{} staged: {}", if n == 1 { "" } else { "s" }, staged.join(", ")),
     };
     let mut widgets = vec![
@@ -85,6 +95,11 @@ fn content(g: &Git) -> PanelContent {
     ];
     if g.commit.drafting {
         widgets.push(text("drafting", vec![span("Claude is drafting a message…", Role::Accent)]));
+    }
+    if g.commit.offer_stage_all {
+        let offer = "Nothing is staged. Ctrl-Enter again stages every change, new files included \
+                     (git add -A), and commits it all.";
+        widgets.push(text("offer", vec![StyledSpan { bold: true, ..span(offer, Role::Accent) }]));
     }
     if let Some(note) = &g.commit.note {
         widgets.push(text("note", vec![span(note, Role::Error)]));
@@ -123,7 +138,10 @@ pub fn ui_event(g: &mut Git, ui: UiEvent) {
     }
     match (ui.widget.as_str(), ui.action) {
         (MESSAGE, UiAction::Submitted(message)) => commit(g, message),
-        (_, UiAction::Closed) => g.commit.panel = None,
+        (_, UiAction::Closed) => {
+            g.commit.panel = None;
+            g.commit.offer_stage_all = false;
+        }
         _ => {}
     }
 }
@@ -137,11 +155,42 @@ fn commit(g: &mut Git, message: String) {
     }
     // Kept until the commit succeeds, so a failure doesn't lose it.
     g.commit.value = message.clone();
+    // Committing with nothing staged would only fail ("no changes added to
+    // commit"). Offer to stage everything instead: the first Ctrl-Enter asks,
+    // the second stages and then commits. Amending needs nothing staged.
+    if !g.commit.amend && staged(g).is_empty() {
+        if g.commit.offer_stage_all {
+            g.commit.offer_stage_all = false;
+            g.commit.note = None;
+            redraw(g);
+            return jobs::git(g, &["add", "-A"], None, Then::StagedAllToCommit(message));
+        }
+        g.commit.offer_stage_all = true;
+        g.commit.note = None;
+        return redraw(g);
+    }
+    run_commit(g, &message);
+}
+
+/// `git commit` with this message, of whatever is staged.
+fn run_commit(g: &mut Git, message: &str) {
     let mut args = vec!["commit", "--file", "-"];
     if g.commit.amend {
         args.push("--amend");
     }
-    jobs::git(g, &args, Some(&message), Then::Commit);
+    jobs::git(g, &args, Some(message), Then::Commit);
+}
+
+/// Everything was staged at the user's say-so: commit it, or say why not.
+pub fn staged_all(g: &mut Git, message: String, result: &Output) {
+    // The panel's list of staged files, and the gutter signs, catch up.
+    g.signs.forget_index();
+    crate::status::refresh(g);
+    if !result.ok() {
+        g.commit.note = Some(format!("Couldn't stage everything: {}", result.error()));
+        return redraw(g);
+    }
+    run_commit(g, &message);
 }
 
 pub fn committed(g: &mut Git, result: &Output) {
@@ -164,6 +213,7 @@ fn close(g: &mut Git) {
 
 pub fn toggle_amend(g: &mut Git) {
     g.commit.amend = !g.commit.amend;
+    g.commit.offer_stage_all = false;
     if g.commit.amend && g.commit.value.trim().is_empty() {
         jobs::git(g, &["log", "-1", "--format=%B"], None, Then::LastMessage);
     }

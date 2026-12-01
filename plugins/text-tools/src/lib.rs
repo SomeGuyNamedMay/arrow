@@ -1,5 +1,5 @@
 //! Example Arrow plugin. It adds a few text commands to the command menu, binds
-//! keys to them (and to a built-in command), and uses event hooks to keep stats.
+//! a key to one, and uses event hooks to keep stats.
 //!
 //! Build it with `cargo build --release --target wasm32-wasip2`. Arrow's build
 //! script does this automatically and bundles the result.
@@ -24,13 +24,9 @@ const COMMANDS: &[(&str, &str, fn())] = &[
     ("plugin-stats", "Show what text-tools' event hooks have seen", plugin_stats),
 ];
 
-const BINDINGS: &[(&str, &str)] = &[
-    ("<a-s>", "sort-lines"),
-    ("<space>d", "duplicate-line"),
-    ("<space>c", "count-words"),
-    // Plugins can bind other plugins' commands too (this one is from core).
-    ("<space>a", "select-all"),
-];
+/// Its other commands are in the command menu (`:`); the Space menu is kept
+/// for the AI, terminal, files and buffers.
+const BINDINGS: &[(&str, &str)] = &[("<a-s>", "sort-lines")];
 
 #[derive(Default)]
 struct Stats {
@@ -80,7 +76,7 @@ impl Guest for TextTools {
             let mut stats = stats.borrow_mut();
             match event {
                 Event::Startup => {
-                    ed::message("text-tools loaded: try :sort-lines, <space>d or <space>c")
+                    ed::message("text-tools loaded: try :sort-lines, :duplicate-line or :count-words")
                 }
                 Event::BufferChanged => stats.buffer_changes += 1,
                 Event::SelectionChanged(_) => stats.selection_changes += 1,

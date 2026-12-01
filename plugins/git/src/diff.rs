@@ -1,5 +1,5 @@
 //! Diffs and commits as buffers (`*diff src/app.rs*`, `*commit 1a2b3c4*`),
-//! colored with decorations, and the way back: `Space g o` on a diff line
+//! colored with decorations, and the way back: `:git-diff-open` on a diff line
 //! opens the file at the line it's about.
 
 use crate::arrow::plugin::decorations::{self, Decoration, LineStyle, Reveal};

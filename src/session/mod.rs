@@ -77,6 +77,10 @@ struct Observed {
     /// Only captured when a plugin listens for buffer changes. Taking it is
     /// cheap (a rope clone); comparing it afterwards is the costly part.
     text: Option<Rope>,
+    /// Which buffer was current, and its revision. The revision only goes up
+    /// when the text is changed, so if both are the same afterwards the text
+    /// is too, and the costly comparison above can be skipped.
+    buffer_revision: (crate::plugins::BufferId, u64),
     dots: Vec<Selection>,
     mode: String,
 }
@@ -471,6 +475,7 @@ impl Session {
                 .registry
                 .has_subscribers(EventKind::BufferChanged)
                 .then(|| editor.rope().clone()),
+            buffer_revision: (self.core.buffer_id, editor.revision()),
             dots: editor.dots().to_vec(),
             mode: editor.mode().to_string(),
         }
@@ -479,7 +484,13 @@ impl Session {
     fn emit_changes(&mut self, before: Observed) {
         let editor = self.core.editor.editor();
         let events = &mut self.core.events;
-        if before.text.is_some_and(|text| text != *editor.rope()) {
+        // Performance: comparing ropes walks the whole text when they're
+        // equal, which is the usual case (most keys only move dots). Same
+        // buffer and same revision means no edit happened, so skip it. A
+        // changed revision still compares, since an edit can put back the
+        // same text (undo), which isn't a change.
+        let untouched = before.buffer_revision == (self.core.buffer_id, editor.revision());
+        if !untouched && before.text.is_some_and(|text| text != *editor.rope()) {
             events.push_back(Event::BufferChanged);
         }
         if editor.dots() != before.dots {

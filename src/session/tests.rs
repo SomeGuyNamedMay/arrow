@@ -154,12 +154,12 @@ fn describe_bindings_lists_and_explains_every_binding() {
     let last_normal = items.iter().rposition(|item| item.annotation == "normal").unwrap();
     assert!(last_normal < first("insert"));
     // Bindings from other plugins are listed and named.
-    let duplicate = items
+    let sort = items
         .iter()
-        .find(|item| item.label.ends_with("duplicate-line"))
+        .find(|item| item.label.ends_with("sort-lines"))
         .unwrap();
-    assert!(duplicate.label.starts_with("<space>d"), "{}", duplicate.label);
-    assert!(duplicate.detail.ends_with("(text-tools)"), "{}", duplicate.detail);
+    assert!(sort.label.starts_with("<a-s>"), "{}", sort.label);
+    assert!(sort.detail.ends_with("(text-tools)"), "{}", sort.detail);
 
     // Search by keys and command name (goto-line-start is also on <home>);
     // choosing explains the binding without running it.
@@ -287,15 +287,14 @@ fn prefix_shows_hint_and_unknown_key_cancels() {
     assert!(app.core.key_hint.is_none(), "gone with the next key");
     assert_eq!(text(&app), "abc\n");
 
-    // Space shows its prefixes too: l opens the language server's keys.
+    // Space holds only the AI (Claude), the terminal, the file manager and
+    // buffers; everything else is in the command menu.
     type_keys(&mut app, "<space>");
     let hint = app.core.key_hint.clone().unwrap();
-    let l = hint.entries.iter().find(|e| e.key == "l").expect("Space l");
-    assert!(l.prefix && l.description == "language server", "{l:?}");
-    type_keys(&mut app, "l");
-    let hint = app.core.key_hint.clone().unwrap();
-    assert_eq!(hint.title, "language server");
-    assert!(hint.entries.iter().any(|e| e.key == "d" && e.description.contains("definition")));
+    let mut keys: Vec<&str> = hint.entries.iter().map(|e| e.key.as_str()).collect();
+    keys.sort_unstable();
+    assert_eq!(keys, ["I", "Y", "b", "e", "f", "i", "k", "n", "t", "y"]);
+    assert!(hint.entries.iter().all(|e| !e.prefix), "no longer sequences under Space");
     type_keys(&mut app, "<esc>");
     assert!(app.core.key_hint.is_none());
 }
@@ -393,12 +392,9 @@ fn plugin_command_runs_from_the_menu_and_undoes_in_one_step() {
 
 #[test]
 fn plugin_key_bindings() {
-    let mut app = app("one\ntwo");
-    type_keys(&mut app, "<space>d");
-    assert_eq!(text(&app), "one\none\ntwo\n");
-    // Bound by text-tools to a command from core.
-    type_keys(&mut app, "<space>a");
-    assert_eq!(selected(&app), text(&app));
+    let mut app = app("two\none");
+    type_keys(&mut app, "%<a-s>");
+    assert_eq!(text(&app), "one\ntwo\n");
     type_keys(&mut app, ":");
     let sort = menu_item(&app, "sort-lines");
     assert_eq!(sort.annotation, "<a-s>");
@@ -409,7 +405,7 @@ fn plugin_key_bindings() {
 fn other_plugins_edits_keep_dots_in_place_and_undo_separately() {
     let mut app = app("ab\ncd\nef");
     // Dots on "c" and "e"; then text-tools duplicates the primary dot's line.
-    type_keys(&mut app, "jc<space>d");
+    type_keys(&mut app, "jc:duplicate-line<ret>");
     assert_eq!(text(&app), "ab\ncd\nef\nef\n");
     // The older dot is still on "c".
     assert_eq!(dots(&app)[0], Selection::point(3));
@@ -645,7 +641,7 @@ fn the_git_plugin_runs_git_and_opens_a_changed_file() {
     let _remove = RemoveOnDrop(marker);
 
     let mut app = app("");
-    type_keys(&mut app, "<space>gg");
+    type_keys(&mut app, ":git-status<ret>");
     // The command returns at once; git's output arrives afterwards, as the
     // status panel's rows.
     assert!(
@@ -707,7 +703,7 @@ fn ui(app: &mut App, panel: u32, action: UiAction) {
 fn the_markdown_preview_renders_the_buffer_and_follows_edits() {
     let mut app = app("");
     run(&mut app, "open-file", EXAMPLE_MD);
-    type_keys(&mut app, "<space>m");
+    type_keys(&mut app, ":markdown-preview<ret>");
     let (panel, widgets) = only_panel(&app);
     let spec = &app.core.panels.get(panel).unwrap().spec;
     assert_eq!((spec.title.as_str(), spec.placement, spec.size), ("preview", Placement::Right, 45));
@@ -760,7 +756,7 @@ fn the_markdown_preview_renders_the_buffer_and_follows_edits() {
     assert!(panel_text(&widgets).contains("isn't a Markdown file"));
 
     // The same key closes it.
-    type_keys(&mut app, "<space>m");
+    type_keys(&mut app, ":markdown-preview<ret>");
     assert_eq!(app.core.panels.iter().count(), 0);
 }
 
@@ -768,7 +764,7 @@ fn the_markdown_preview_renders_the_buffer_and_follows_edits() {
 fn panels_take_the_keys_scroll_and_close() {
     let mut app = app("");
     run(&mut app, "open-file", EXAMPLE_MD);
-    type_keys(&mut app, "<space>m");
+    type_keys(&mut app, ":markdown-preview<ret>");
     let (panel, _) = only_panel(&app);
     let text_before = text(&app);
 
@@ -787,11 +783,11 @@ fn panels_take_the_keys_scroll_and_close() {
     type_keys(&mut app, "<esc>");
     assert_eq!(app.core.panels.focused_id(), None);
 
-    // q closes the focused panel, and the plugin hears of it: <space>m opens
+    // q closes the focused panel, and the plugin hears of it: :markdown-preview opens
     // a new one rather than closing a panel that's gone.
     type_keys(&mut app, "<c-w>q");
     assert_eq!(app.core.panels.iter().count(), 0);
-    type_keys(&mut app, "<space>m");
+    type_keys(&mut app, ":markdown-preview<ret>");
     let (reopened, _) = only_panel(&app);
     assert_ne!(reopened, panel);
 
@@ -810,7 +806,7 @@ fn panels_take_the_keys_scroll_and_close() {
     // A `closed` event (what q sends) works the same way from anywhere.
     ui(&mut app, reopened, UiAction::Closed);
     assert_eq!(app.core.panels.iter().count(), 0);
-    type_keys(&mut app, "<space>m");
+    type_keys(&mut app, ":markdown-preview<ret>");
     assert_eq!(app.core.panels.iter().count(), 1);
 }
 
@@ -910,7 +906,7 @@ fn the_git_status_panel_is_a_list_driven_by_keys() {
     if !deliver_until(&mut app, |app| app.core.status.get("git.branch").is_some()) {
         return eprintln!("not a git repository here; skipping");
     }
-    type_keys(&mut app, "<space>gg");
+    type_keys(&mut app, ":git-status<ret>");
     assert!(deliver_until(&mut app, |app| list_labels(app).iter().any(|l| l.starts_with("Head: "))), "{:?}", list_labels(&app));
     // Its keys: c opens the commit panel, with the cursor in the message box.
     type_keys(&mut app, "c");
@@ -936,7 +932,7 @@ fn changes_are_marked_in_the_gutter_and_can_be_reset() {
     assert_eq!(looks[&0].sign.as_ref().map(|s| s.text.as_str()), Some("+"));
 
     // Space g r puts it back as it's staged.
-    type_keys(&mut app, "gg<space>gr");
+    type_keys(&mut app, "gg:git-reset-hunk<ret>");
     assert_eq!(text(&app), original);
     assert!(deliver_until(&mut app, |app| !signed(app)), "and the sign goes");
 }
@@ -1124,13 +1120,13 @@ fn each_buffer_keeps_its_own_highlighting() {
 #[test]
 fn event_hooks_see_commands_and_changes() {
     let mut app = app("one");
-    type_keys(&mut app, "<space>d:plugin-stats<ret>");
+    type_keys(&mut app, ":duplicate-line<ret>:plugin-stats<ret>");
     let stats = message(&app);
     // Opening the menu (command-menu) and choosing from it (execute-command,
-    // which then runs plugin-stats) are commands too, and so is the test
-    // setup's lsp-configure.
+    // which then runs the chosen command) are commands too, twice here, and
+    // so is the test setup's lsp-configure.
     assert!(
-        stats.starts_with("seen: 4 commands (last: execute-command), 1 buffer changes"),
+        stats.starts_with("seen: 6 commands (last: execute-command), 1 buffer changes"),
         "{stats}"
     );
 }

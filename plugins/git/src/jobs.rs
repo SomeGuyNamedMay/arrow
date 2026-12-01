@@ -24,6 +24,8 @@ pub enum Then {
     /// A diff to show in the buffer with this name.
     DiffBuffer(String),
     Commit,
+    /// Everything was staged (`add -A`) so this message could be committed.
+    StagedAllToCommit(String),
     LastMessage,
     /// The staged diff, to send to Claude Code for a message.
     DraftDiff,

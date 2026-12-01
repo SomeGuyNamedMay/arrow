@@ -18,20 +18,21 @@
 //!
 //! A server starts when a file with one of its extensions is opened. The
 //! current buffer is sent to it whole after each pause in typing (LSP's
-//! "full" sync), and its features are under `Space l`:
+//! "full" sync), and its features are in the command menu (`:`; they aren't
+//! bound to keys):
 //!
-//! | keys | |
+//! | command | |
 //! |---|---|
-//! | `d` / `r` | definition / references |
-//! | `h` | hover: the documentation, in a panel |
-//! | `a` | code actions (fixes, refactors) |
-//! | `n` | rename |
-//! | `f` | format the file |
-//! | `s` / `S` | symbols in this file / the project |
-//! | `e` | every diagnostic, in a list |
-//! | `]` / `[` | next / previous diagnostic |
-//! | `i` | inlay hints on or off |
-//! | `R` | restart the servers |
+//! | `lsp-definition` / `lsp-references` | definition / references |
+//! | `lsp-hover` | hover: the documentation, in a panel |
+//! | `lsp-code-actions` | code actions (fixes, refactors) |
+//! | `lsp-rename` | rename |
+//! | `lsp-format` | format the file |
+//! | `lsp-symbols` / `lsp-workspace-symbols` | symbols in this file / the project |
+//! | `lsp-diagnostics` | every diagnostic, in a list |
+//! | `lsp-next-diagnostic` / `lsp-previous-diagnostic` | next / previous diagnostic |
+//! | `lsp-inlay-hints` | inlay hints on or off |
+//! | `lsp-restart` | restart the servers |
 //!
 //! and `Ctrl-n` in insert mode completes. Signature help shows in the status
 //! bar while typing a call's arguments.
@@ -99,30 +100,29 @@ fn with<R>(f: impl FnOnce(&mut Lsp) -> R) -> R {
     LSP.with_borrow_mut(f)
 }
 
-/// (keys after `Space l`, command, description).
-const KEYS: &[(&str, &str, &str)] = &[
-    ("d", "lsp-definition", "Go to the definition of what's under the cursor"),
-    ("r", "lsp-references", "List the references to what's under the cursor"),
-    ("h", "lsp-hover", "Show the documentation of what's under the cursor"),
-    ("a", "lsp-code-actions", "Fixes and refactors for the cursor's line"),
-    ("n", "lsp-rename", "Rename what's under the cursor, everywhere"),
-    ("f", "lsp-format", "Format the file"),
-    ("s", "lsp-symbols", "Go to a symbol in this file"),
-    ("S", "lsp-workspace-symbols", "Go to a symbol in the project"),
-    ("e", "lsp-diagnostics", "List every diagnostic"),
-    ("]", "lsp-next-diagnostic", "Go to the next diagnostic in this file"),
-    ("[", "lsp-previous-diagnostic", "Go to the previous diagnostic in this file"),
-    ("i", "lsp-inlay-hints", "Show inlay hints (types, parameter names) or not"),
-    ("R", "lsp-restart", "Restart the language servers"),
+/// (command, description), for the command menu.
+const COMMANDS: &[(&str, &str)] = &[
+    ("lsp-definition", "Go to the definition of what's under the cursor"),
+    ("lsp-references", "List the references to what's under the cursor"),
+    ("lsp-hover", "Show the documentation of what's under the cursor"),
+    ("lsp-code-actions", "Fixes and refactors for the cursor's line"),
+    ("lsp-rename", "Rename what's under the cursor, everywhere"),
+    ("lsp-format", "Format the file"),
+    ("lsp-symbols", "Go to a symbol in this file"),
+    ("lsp-workspace-symbols", "Go to a symbol in the project"),
+    ("lsp-diagnostics", "List every diagnostic"),
+    ("lsp-next-diagnostic", "Go to the next diagnostic in this file"),
+    ("lsp-previous-diagnostic", "Go to the previous diagnostic in this file"),
+    ("lsp-inlay-hints", "Show inlay hints (types, parameter names) or not"),
+    ("lsp-restart", "Restart the language servers"),
 ];
 
 struct Plugin;
 
 impl Guest for Plugin {
     fn init() {
-        for (keys, command, description) in KEYS {
+        for (command, description) in COMMANDS {
             reg::register_command(command, description, false);
-            let _ = reg::bind_key("normal", &format!("<space>l{keys}"), command);
         }
         let others = [
             ("lsp-complete", "Complete the word before the cursor"),
@@ -135,7 +135,6 @@ impl Guest for Plugin {
             reg::register_command(command, description, false);
         }
         let _ = reg::bind_key("insert", "<c-n>", "lsp-complete");
-        let _ = reg::name_prefix("normal", "<space>l", "language server");
         for kind in [
             EventKind::Startup,
             EventKind::BufferChanged,

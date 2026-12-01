@@ -1,5 +1,5 @@
-//! Blame: who last changed each line. `Space g B` shows it after the cursor's
-//! line as you move (GitLens-style); `Space g A` lists the whole file by
+//! Blame: who last changed each line. `:git-blame-line` shows it after the cursor's
+//! line as you move (GitLens-style); `:git-blame` lists the whole file by
 //! commit. Blame runs on the buffer's text (`--contents -`), unsaved changes
 //! included, so lines line up while editing.
 

@@ -1,17 +1,18 @@
-//! Git in Arrow, driven from the keyboard (`Space g` then a key):
+//! Git in Arrow, from the command menu (`:`; the commands aren't bound to
+//! keys):
 //!
-//! | keys | |
+//! | command | |
 //! |---|---|
-//! | `g` | the status panel: stage, unstage, discard, diff, commit, push… |
-//! | `c` | commit (a message box; Claude can draft the message) |
-//! | `d` / `o` | the current file's diff in a buffer / from a diff line, go to the code |
-//! | `n` / `N` | next / previous change in this file (marked in the gutter) |
-//! | `s` / `r` / `v` | stage / reset / preview the change under the cursor |
-//! | `l` / `h` | the log / this file's history |
-//! | `b` / `z` | branches / stashes |
-//! | `p` / `f` / `F` | push / pull / fetch |
-//! | `B` / `A` | who changed this line (shown after it) / the whole file's blame |
-//! | `1` / `2` / `3` | in a merge conflict: keep ours / theirs / both |
+//! | `git-status` | the status panel: stage, unstage, discard, diff, commit, push… |
+//! | `git-commit` | commit (a message box; Claude can draft the message) |
+//! | `git-diff` / `git-diff-open` | the current file's diff in a buffer / from a diff line, go to the code |
+//! | `git-next-hunk` / `git-previous-hunk` | next / previous change in this file (marked in the gutter) |
+//! | `git-stage-hunk` / `git-reset-hunk` / `git-preview-hunk` | stage / reset / preview the change under the cursor |
+//! | `git-log` / `git-file-history` | the log / this file's history |
+//! | `git-branches` / `git-stashes` | branches / stashes |
+//! | `git-push` / `git-pull` / `git-fetch` | push / pull / fetch |
+//! | `git-blame-line` / `git-blame` | who changed this line (shown after it) / the whole file's blame |
+//! | `git-keep-ours` / `git-keep-theirs` / `git-keep-both` | in a merge conflict: keep ours / theirs / both |
 //!
 //! Everything goes through the `git` program (the `process` interface) and
 //! Arrow's UI: key-driven lists (`list-view`) for status, log, stashes and
@@ -82,29 +83,29 @@ fn with<R>(f: impl FnOnce(&mut Git) -> R) -> R {
 
 struct Plugin;
 
-/// (keys after `Space g`, command, description).
-const COMMANDS: &[(&str, &str, &str)] = &[
-    ("g", "git-status", "Git status: stage, unstage, discard, diff, commit"),
-    ("c", "git-commit", "Commit the staged changes"),
-    ("d", "git-diff", "The current file's changes, as a diff buffer"),
-    ("o", "git-diff-open", "In a diff, go to the code the cursor's line is about"),
-    ("n", "git-next-hunk", "Go to the next change in this file"),
-    ("N", "git-previous-hunk", "Go to the previous change in this file"),
-    ("s", "git-stage-hunk", "Stage the change under the cursor"),
-    ("r", "git-reset-hunk", "Undo the change under the cursor (back to what's staged)"),
-    ("v", "git-preview-hunk", "Show the change under the cursor"),
-    ("l", "git-log", "The commit log"),
-    ("h", "git-file-history", "The commits that changed this file"),
-    ("b", "git-branches", "Switch or create a branch"),
-    ("z", "git-stashes", "Stashes: apply, pop, drop, or stash the changes"),
-    ("p", "git-push", "Push the current branch"),
-    ("f", "git-pull", "Pull the current branch (fast-forward only)"),
-    ("F", "git-fetch", "Fetch from the remotes"),
-    ("B", "git-blame-line", "Show who last changed the cursor's line (again to stop)"),
-    ("A", "git-blame", "Blame the whole file, by commit"),
-    ("1", "git-keep-ours", "In a merge conflict, keep our side"),
-    ("2", "git-keep-theirs", "In a merge conflict, keep their side"),
-    ("3", "git-keep-both", "In a merge conflict, keep both sides"),
+/// (command, description), for the command menu.
+const COMMANDS: &[(&str, &str)] = &[
+    ("git-status", "Git status: stage, unstage, discard, diff, commit"),
+    ("git-commit", "Commit the staged changes"),
+    ("git-diff", "The current file's changes, as a diff buffer"),
+    ("git-diff-open", "In a diff, go to the code the cursor's line is about"),
+    ("git-next-hunk", "Go to the next change in this file"),
+    ("git-previous-hunk", "Go to the previous change in this file"),
+    ("git-stage-hunk", "Stage the change under the cursor"),
+    ("git-reset-hunk", "Undo the change under the cursor (back to what's staged)"),
+    ("git-preview-hunk", "Show the change under the cursor"),
+    ("git-log", "The commit log"),
+    ("git-file-history", "The commits that changed this file"),
+    ("git-branches", "Switch or create a branch"),
+    ("git-stashes", "Stashes: apply, pop, drop, or stash the changes"),
+    ("git-push", "Push the current branch"),
+    ("git-pull", "Pull the current branch (fast-forward only)"),
+    ("git-fetch", "Fetch from the remotes"),
+    ("git-blame-line", "Show who last changed the cursor's line (again to stop)"),
+    ("git-blame", "Blame the whole file, by commit"),
+    ("git-keep-ours", "In a merge conflict, keep our side"),
+    ("git-keep-theirs", "In a merge conflict, keep their side"),
+    ("git-keep-both", "In a merge conflict, keep both sides"),
 ];
 
 /// Commands the panels' keys run; not bound in the editor.
@@ -132,16 +133,9 @@ const PANEL_COMMANDS: &[(&str, &str)] = &[
 
 impl Guest for Plugin {
     fn init() {
-        for (keys, command, description) in COMMANDS {
-            reg::register_command(command, description, false);
-            if let Err(error) = reg::bind_key("normal", &format!("<space>g{keys}"), command) {
-                ed::message(&format!("git: {error}"));
-            }
-        }
-        for (command, description) in PANEL_COMMANDS {
+        for (command, description) in COMMANDS.iter().chain(PANEL_COMMANDS) {
             reg::register_command(command, description, false);
         }
-        let _ = reg::name_prefix("normal", "<space>g", "git");
         commit::define_mode();
         for kind in [EventKind::Startup, EventKind::BufferChanged, EventKind::SelectionChanged, EventKind::CommandExecuted] {
             reg::subscribe(kind);
@@ -277,6 +271,7 @@ fn finished(g: &mut Git, then: jobs::Then, result: jobs::Output) {
         }
         Then::DiffBuffer(name) => diff::loaded(&name, &result),
         Then::Commit => commit::committed(g, &result),
+        Then::StagedAllToCommit(message) => commit::staged_all(g, message, &result),
         Then::LastMessage => commit::last_message(g, &result),
         Then::DraftDiff => commit::draft_with(g, &result),
         Then::Draft => commit::drafted(g, &result),

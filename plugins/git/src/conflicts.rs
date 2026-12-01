@@ -1,6 +1,6 @@
 //! Merge conflicts in the current buffer: the `<<<<<<<`, `=======` and
 //! `>>>>>>>` markers are dimmed, our side and theirs colored apart, and
-//! `Space g 1` / `2` / `3` keep ours, theirs or both of the conflict under
+//! `:git-keep-ours` / `-theirs` / `-both` keep ours, theirs or both of the conflict under
 //! (or after) the cursor.
 
 use crate::arrow::plugin::decorations::{self, Decoration, LineStyle, LineText, Reveal};
@@ -87,7 +87,7 @@ pub fn update() {
                 code_background: true,
                 sign: Some(LineText { text: "!".to_string(), role: Role::Error }),
                 after: (marker == conflict.start).then(|| LineText {
-                    text: "conflict: Space g 1 ours · 2 theirs · 3 both".to_string(),
+                    text: "conflict: :git-keep-ours · -theirs · -both".to_string(),
                     role: Role::Muted,
                 }),
             });

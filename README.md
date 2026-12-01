@@ -60,21 +60,25 @@ with the next key, and Esc cancels the sequence.
 | `Space b` | switch between open buffers |
 | `Ctrl-s` or `:write` | save the buffer to its file |
 | `Space k` | close the current buffer (refused if it has unsaved changes; `:discard-buffer` closes it anyway) |
-| `Space g` … | git (see [Git](#git)): `g` status, `c` commit, `n`/`N` next/previous change… |
-| `Space l` … | language server (see [Language servers](#language-servers)): `d` definition, `r` references, `h` hover… |
+| `:git-…` | git (see [Git](#git)): `:git-status`, `:git-commit`, `:git-next-hunk`… |
+| `:lsp-…` | language server (see [Language servers](#language-servers)): `:lsp-definition`, `:lsp-references`, `:lsp-hover`… |
 | `Ctrl-n` (insert mode) | complete the word before the cursor |
 | `:reload`, `:reload-all` | read the file again from disk (`reload !` throws away unsaved changes) |
-| `Space m` | preview the current Markdown file in a panel beside it (again to close) |
-| `Space M` | turn the inline Markdown preview off or on (see below) |
+| `:markdown-preview` | preview the current Markdown file in a panel beside it (again to close) |
+| `:markdown-inline` | turn the inline Markdown preview off or on (see below) |
 | `Space i` | open the Claude Code panel and type a message (see below) |
 | `Space I` | show or hide the Claude panel |
 | `Space y`, `Space n` | accept or reject what Claude is waiting on: an edit, or running a tool |
 | `Space Y` | accept everything Claude is waiting on |
 | `Space e` | go to the edit Claude proposes |
 | `Ctrl-w` or click | move the keys to the next panel (or the one clicked), and back to the editor |
-| `Ctrl-t` | open the terminal and type into it (in the terminal: back to the editor) |
+| `Ctrl-t` or `Space t` | open the terminal and type into it (in the terminal, `Ctrl-t` goes back to the editor) |
 | `Alt-t` | show or hide the terminal |
-| `Alt-s`, `Space d`, `Space c` | sort lines, duplicate line, count words (from the text-tools plugin) |
+| `Alt-s`, `:duplicate-line`, `:count-words` | sort lines, duplicate line, count words (from the text-tools plugin) |
+
+`Space` holds only the file manager, buffers, the terminal and Claude. Every
+other plugin command is in the command menu (`:`), and the config plugin can
+bind any of them to keys.
 
 Opening a file gives it a buffer of its own. Opening it again switches back to
 that buffer, unsaved edits included. Each buffer has its own undo history,
@@ -207,23 +211,23 @@ incrementally as you edit.
 
 ### Git
 
-Everything git is under `Space g`, then one key:
+Git's commands are in the command menu (`:`); they aren't bound to keys:
 
-| keys | |
+| command | |
 |---|---|
-| `g` | the status panel (below) |
-| `c` | commit: a box for the message, with what's staged |
-| `d` | the current file's changes since the last commit, as a diff buffer |
-| `o` | on a line of a diff, go to the code it's about |
-| `n` / `N` | next / previous change in this file |
-| `s` / `r` / `v` | stage / reset / preview the change under the cursor |
-| `l` / `h` | the log / this file's history (Enter shows a commit) |
-| `b` | switch branch, or create one |
-| `z` | stashes: apply, pop, drop, or stash the changes |
-| `p` / `f` / `F` | push / pull (fast-forward only) / fetch |
-| `B` | show who last changed the cursor's line, after it (again to stop) |
-| `A` | the whole file's blame, by commit |
-| `1` / `2` / `3` | in a merge conflict: keep ours / theirs / both |
+| `git-status` | the status panel (below) |
+| `git-commit` | commit: a box for the message, with what's staged |
+| `git-diff` | the current file's changes since the last commit, as a diff buffer |
+| `git-diff-open` | on a line of a diff, go to the code it's about |
+| `git-next-hunk` / `git-previous-hunk` | next / previous change in this file |
+| `git-stage-hunk` / `git-reset-hunk` / `git-preview-hunk` | stage / reset / preview the change under the cursor |
+| `git-log` / `git-file-history` | the log / this file's history (Enter shows a commit) |
+| `git-branches` | switch branch, or create one |
+| `git-stashes` | stashes: apply, pop, drop, or stash the changes |
+| `git-push` / `git-pull` / `git-fetch` | push / pull (fast-forward only) / fetch |
+| `git-blame-line` | show who last changed the cursor's line, after it (again to stop) |
+| `git-blame` | the whole file's blame, by commit |
+| `git-keep-ours` / `git-keep-theirs` / `git-keep-both` | in a merge conflict: keep ours / theirs / both |
 
 **The status panel** lists the branch (with how far ahead of and behind its
 upstream it is) and the files that are conflicted, staged, changed and
@@ -235,9 +239,11 @@ or unstage everything, `P` push, `F` pull, `f` fetch, `b` branches, `l` log,
 
 **Changes are marked in the gutter** as you type: `+` added, `~` changed, `_`
 removed below. They compare the buffer, unsaved changes included, with
-what's staged, so staging a change (`Space g s`) clears its mark.
+what's staged, so staging a change (`:git-stage-hunk`) clears its mark.
 
-**Committing:** `Ctrl-Enter` in the message box commits. `a` switches to
+**Committing:** `Ctrl-Enter` in the message box commits. If nothing is
+staged, it offers to stage everything instead: `Ctrl-Enter` again runs
+`git add -A` (new files included) and commits it all. `a` switches to
 amending the last commit (its message comes into the box); `d` asks Claude
 Code to draft a message from the staged diff, if it's installed.
 
@@ -255,18 +261,18 @@ for errors as you type, going to definitions, completion and the like.
 rust-analyzer is set up by default (`rustup component add rust-analyzer`
 installs it); a server starts when you open a file it's for.
 
-| keys | |
+| command (from `:`) or key | |
 |---|---|
-| `Space l d` / `Space l r` | go to the definition / list the references |
-| `Space l h` | the documentation of what's under the cursor, in a panel |
-| `Space l a` | code actions: fixes and refactors for the cursor's line |
-| `Space l n` | rename, across the project (files are edited, not saved) |
-| `Space l f` | format the file |
-| `Space l s` / `Space l S` | go to a symbol in this file / in the project |
-| `Space l e` | every diagnostic, in a list (Enter goes there) |
-| `Space l ]` / `Space l [` | next / previous diagnostic in this file |
-| `Space l i` | inlay hints (types, parameter names) on or off |
-| `Space l R` | restart the servers |
+| `lsp-definition` / `lsp-references` | go to the definition / list the references |
+| `lsp-hover` | the documentation of what's under the cursor, in a panel |
+| `lsp-code-actions` | code actions: fixes and refactors for the cursor's line |
+| `lsp-rename` | rename, across the project (files are edited, not saved) |
+| `lsp-format` | format the file |
+| `lsp-symbols` / `lsp-workspace-symbols` | go to a symbol in this file / in the project |
+| `lsp-diagnostics` | every diagnostic, in a list (Enter goes there) |
+| `lsp-next-diagnostic` / `lsp-previous-diagnostic` | next / previous diagnostic in this file |
+| `lsp-inlay-hints` | inlay hints (types, parameter names) on or off |
+| `lsp-restart` | restart the servers |
 | `Ctrl-n`, in insert mode | complete the word before the cursor |
 
 Errors and warnings are underlined, marked `●` in the gutter, with the
@@ -327,8 +333,8 @@ columns after it don't move; `(#set! pad "false")` turns that off.
 headings bigger, `*emphasis*` in italics, `` `code` `` on a shaded
 background, links underlined, bullets as `•`, code blocks shaded and quotes
 behind a bar. The markup (`#`, `**`, backticks, `](url)`) is hidden except on
-the line the cursor is on, where it shows so you can edit it. `Space M` turns
-it off and on. (For a rendered preview in a panel, `Space m`.)
+the line the cursor is on, where it shows so you can edit it. `:markdown-inline` turns
+it off and on. (For a rendered preview in a panel, `:markdown-preview`.)
 
 ### Claude Code
 
@@ -452,7 +458,7 @@ editor. `create-buffer` and `set-buffer-text` let a plugin fill a buffer of its
 own, such as a log or a proof assistant's goals, and show it in a panel without
 it becoming the current buffer.
 
-[`plugins/markdown`](plugins/markdown) is the example: `Space m` shows the
+[`plugins/markdown`](plugins/markdown) is the example: `:markdown-preview` shows the
 current Markdown buffer rendered, keeps it up to date as you type and switch
 buffers, and opens linked files when you click their links.
 

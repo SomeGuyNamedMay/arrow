@@ -1,12 +1,12 @@
 //! Markdown previews, two ways:
 //!
-//! - **Inline** (on by default, `<space>M` or `:markdown-inline` toggles it):
+//! - **Inline** (on by default, `:markdown-inline` toggles it):
 //!   `.md` buffers are drawn styled in place, with their markup hidden except
 //!   on the cursor's line. See [`inline`], the example user of the host's
 //!   `decorations` interface.
-//! - **In a panel**: `<space>m` (or `:markdown-preview`) opens a panel
+//! - **In a panel**: `:markdown-preview` opens a panel
 //!   beside the editor showing the current buffer rendered, and keeps it up
-//!   to date as you type and as you switch buffers. `<space>m` again, or `q`
+//!   to date as you type and as you switch buffers. `:markdown-preview` again, or `q`
 //!   in the panel, closes it. Clicking a link to another file opens that file.
 //!
 //! The panel is the example of a plugin with UI of its own.
@@ -65,11 +65,7 @@ impl Guest for Markdown {
             "Draw Markdown buffers styled in place, with their markup hidden (again to stop)",
             false,
         );
-        for (keys, command) in [("<space>m", "markdown-preview"), ("<space>M", "markdown-inline")] {
-            if let Err(error) = reg::bind_key("normal", keys, command) {
-                ed::message(&format!("markdown: {error}"));
-            }
-        }
+        // Not bound to keys: both are in the command menu (`:`).
         // Typing changes the text, and so does switching buffers; switches
         // also happen inside commands.
         reg::subscribe(EventKind::Startup);

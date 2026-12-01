@@ -20,6 +20,7 @@ use iced::widget::{Column, container, responsive, rich_text, row, span, text};
 use iced::{Color, Element, Fill, Font, Radians, Size};
 
 pub use decorations::{Decoration, LineStyle, LineText, Look, Reveal};
+use decorations::LineLook;
 pub use editor::{Editor, Selection};
 
 use crate::plugins::ui_types::Role;
@@ -128,9 +129,16 @@ impl TextEditor {
         let editor = &self.editor;
         let line_count = editor.line_count();
         let (cursor_line, _) = editor.cursor_position();
+        // Performance: the palette sits behind a lock and is about a hundred
+        // colors, so copy it once per draw instead of once per span.
+        let palette = theme::palette();
         // Lines plugins made bigger or shaded; most are neither.
         let line_looks = editor.decorations().line_looks(editor.rope());
-        let look_of = |n: usize| line_looks.get(&n).cloned().unwrap_or_default();
+        // Performance: borrowed, not cloned. A look can hold strings (a sign,
+        // text after the line), and the scrolling below asks for heights of
+        // up to a screenful of lines.
+        let plain = LineLook::default();
+        let look_of = |n: usize| line_looks.get(&n).unwrap_or(&plain);
         let height_of = |n: usize| LINE_HEIGHT * look_of(n).scale;
 
         // Scroll just enough to show the cursor's line.
@@ -168,6 +176,10 @@ impl TextEditor {
         // Colors for the visible lines only, newlines included.
         let first = editor.line_start(top);
         let shown = first..(editor.line_end(bottom - 1) + 1).min(editor.len());
+        // Performance: only the decorations on screen. Each line below looks
+        // through these instead of every decoration in the buffer, which can
+        // be thousands (diagnostics, git hunks, Markdown conceals).
+        let visible: Vec<&Decoration> = editor.decorations().touching(shown.start, shown.end + 1).collect();
         let colors = match &self.highlighter {
             Some(highlighter) => highlighter.colors(editor.rope(), shown),
             None => Vec::new(),
@@ -176,8 +188,8 @@ impl TextEditor {
             let look = look_of(n);
             let sign: Element<'a, Message> = if sign_width > 0 {
                 let (mark, color) = match &look.sign {
-                    Some(sign) => (sign.text.clone(), role_color(sign.role)),
-                    None => (String::new(), theme::palette().editor_gutter),
+                    Some(sign) => (sign.text.as_str(), role_color(&palette, sign.role)),
+                    None => ("", palette.editor_gutter),
                 };
                 text(format!("{mark:<sign_width$}"))
                     .font(Font::MONOSPACE)
@@ -195,14 +207,14 @@ impl TextEditor {
                 .font(Font::MONOSPACE)
                 .size(FONT_SIZE)
                 .line_height(line_height)
-                .color(if n == cursor_line { theme::palette().editor_text } else { theme::palette().editor_gutter });
+                .color(if n == cursor_line { palette.editor_text } else { palette.editor_gutter });
             let color = |i: usize| colors.get(i - first).copied().flatten();
-            let mut spans = self.line_spans(start, end, color);
+            let mut spans = self.line_spans(start, end, &visible, &palette, color);
             // Text after the line, dimmed and set apart from the line's own.
             if let Some(after) = &look.after {
                 spans.push(
                     span(format!("   {}", after.text))
-                        .color(role_color(after.role))
+                        .color(role_color(&palette, after.role))
                         .font(Font {
                             style: FontStyle::Italic,
                             ..Font::MONOSPACE
@@ -222,8 +234,8 @@ impl TextEditor {
                 .height(LINE_HEIGHT * look.scale)
                 .clip(true);
             if look.code_background {
-                line.style(|_| container::Style {
-                    background: Some(theme::palette().editor_code_background.into()),
+                line.style(move |_| container::Style {
+                    background: Some(palette.editor_code_background.into()),
                     ..Default::default()
                 })
                 .into()
@@ -238,11 +250,14 @@ impl TextEditor {
     /// Spans for one line (`start..=end`, where `end` is its newline): every
     /// character a dot covers drawn the same way, the rest in its syntax
     /// color (`color`, by character index), with decorations over both, and
-    /// concealed text drawn as its replacement.
+    /// concealed text drawn as its replacement. `visible` holds at least the
+    /// decorations touching the line, in drawing order.
     fn line_spans(
         &self,
         start: usize,
         end: usize,
+        visible: &[&Decoration],
+        palette: &theme::Palette,
         color: impl Fn(usize) -> Option<Color>,
     ) -> Vec<Span<'static, (), Font>> {
         let editor = &self.editor;
@@ -279,7 +294,11 @@ impl TextEditor {
         };
 
         // Decorations on this line, and how each character looks under them.
-        let decorations: Vec<&Decoration> = editor.decorations().touching(start, end + 1).collect();
+        let decorations: Vec<&Decoration> = visible
+            .iter()
+            .copied()
+            .filter(|d| d.start < end + 1 && d.end > start)
+            .collect();
         let look_at = |i: usize| {
             decorations
                 .iter()
@@ -295,7 +314,7 @@ impl TextEditor {
         while i <= end {
             if let Some((from, to, replacement)) = concealed.iter().find(|(from, to, _)| (*from..*to).contains(&i)) {
                 if !run.is_empty() {
-                    spans.push(styled_span(std::mem::take(&mut run), run_look));
+                    spans.push(styled_span(palette, std::mem::take(&mut run), run_look));
                 }
                 // Drawn once, where the concealed text starts.
                 if *from == i && !replacement.is_empty() {
@@ -310,7 +329,7 @@ impl TextEditor {
                     } else {
                         Style::Plain
                     };
-                    spans.push(styled_span(replacement.clone(), (style, color(*from), look_at(*from))));
+                    spans.push(styled_span(palette, replacement.clone(), (style, color(*from), look_at(*from))));
                 }
                 i = *to;
                 continue;
@@ -319,7 +338,7 @@ impl TextEditor {
             // A bar is drawn across its span's left edge, so each bar character
             // gets a span of its own.
             if (look != run_look || look.0 == Style::Bar) && !run.is_empty() {
-                spans.push(styled_span(std::mem::take(&mut run), run_look));
+                spans.push(styled_span(palette, std::mem::take(&mut run), run_look));
             }
             run_look = look;
             // Show the newline (or the end of the text) as a space so it can carry
@@ -331,7 +350,7 @@ impl TextEditor {
             i += 1;
         }
         if !run.is_empty() {
-            spans.push(styled_span(run, run_look));
+            spans.push(styled_span(palette, run, run_look));
         }
         spans
     }
@@ -384,9 +403,9 @@ impl TextEditor {
 
 /// The color for a decoration's role: the editor's text color for normal
 /// text, and the colors panels use for the rest, so plugins' text looks the
-/// same in both.
-fn role_color(role: Role) -> Color {
-    let palette = theme::palette();
+/// same in both. Takes the palette the caller already copied (see
+/// `view_lines`) rather than locking and copying it again.
+fn role_color(palette: &theme::Palette, role: Role) -> Color {
     match role {
         Role::Normal => palette.editor_text,
         Role::Muted => palette.panel_muted,
@@ -402,7 +421,7 @@ fn role_color(role: Role) -> Color {
 
 /// A span in a style: its decoration's look over its syntax color. Text under
 /// a dot is always drawn in the dot's text color, so it stays readable.
-fn styled_span(content: String, (style, color, look): Appearance) -> Span<'static, (), Font> {
+fn styled_span(palette: &theme::Palette, content: String, (style, color, look): Appearance) -> Span<'static, (), Font> {
     let font = Font {
         weight: if look.bold { Weight::Bold } else { Weight::Normal },
         style: if look.italic { FontStyle::Italic } else { FontStyle::Normal },
@@ -412,34 +431,34 @@ fn styled_span(content: String, (style, color, look): Appearance) -> Span<'stati
         .font(font)
         .underline(look.underline)
         .strikethrough(look.strikethrough);
-    if let Some(color) = look.role.map(role_color).or(color) {
+    if let Some(color) = look.role.map(|role| role_color(palette, role)).or(color) {
         span = span.color(color);
     }
     if look.code_background {
-        span = span.background(theme::palette().editor_code_background);
+        span = span.background(palette.editor_code_background);
     }
     match style {
         Style::Plain => span,
-        Style::Dot => span.background(theme::palette().editor_dot).color(theme::palette().editor_dot_text),
-        Style::Bar => span.background(bar()),
+        Style::Dot => span.background(palette.editor_dot).color(palette.editor_dot_text),
+        Style::Bar => span.background(bar(palette)),
     }
 }
 
 /// A thin bar on the left edge of a character, drawn as a background that is
 /// solid for the first fifth of its width and clear for the rest. This draws a
 /// bar between two characters without shifting any text.
-fn bar() -> Gradient {
+fn bar(palette: &theme::Palette) -> Gradient {
     // Stops at the same offset replace each other, so the hard edge uses two
     // stops a hundredth apart.
     let clear = Color {
         a: 0.0,
-        ..theme::palette().editor_insert_dot
+        ..palette.editor_insert_dot
     };
     Gradient::Linear(
         // A quarter turn points the gradient from left to right.
         gradient::Linear::new(Radians(FRAC_PI_2))
-            .add_stop(0.0, theme::palette().editor_insert_dot)
-            .add_stop(BAR_WIDTH, theme::palette().editor_insert_dot)
+            .add_stop(0.0, palette.editor_insert_dot)
+            .add_stop(BAR_WIDTH, palette.editor_insert_dot)
             .add_stop(BAR_WIDTH + 0.01, clear)
             .add_stop(1.0, clear),
     )
@@ -463,7 +482,8 @@ mod tests {
     /// The text of line `n` as drawn.
     fn drawn(editor: &TextEditor, n: usize) -> String {
         let e = editor.editor();
-        let spans = editor.line_spans(e.line_start(n), e.line_end(n), |_| None);
+        let all: Vec<&Decoration> = e.decorations().touching(0, usize::MAX).collect();
+        let spans = editor.line_spans(e.line_start(n), e.line_end(n), &all, &theme::palette(), |_| None);
         spans.iter().map(|s| s.text.to_string()).collect()
     }
 

@@ -36,8 +36,10 @@ choose, Tab to complete, Enter to run, Esc to close.
 
 All of the above, the command menu included, comes from the bundled core plugin.
 The menu itself is generic: any plugin can open one. The text-tools plugin adds
-:sort-lines (Alt-s), :duplicate-line (<space>d), :count-words (<space>c) and
-:plugin-stats.
+:sort-lines (Alt-s), :duplicate-line, :count-words and :plugin-stats.
+
+Space opens the files (f), buffers (b, k to close), the terminal (t) and
+Claude (i).
 ";
 
 /// The iced application. Editing runs asynchronously: each batch of key presses
@@ -267,6 +269,11 @@ impl App {
                 if let Some(area) = self.areas.get_mut(&(id, widget.clone())) {
                     let text = area.content.text();
                     area.content = iced::widget::text_editor::Content::new();
+                    // The box is empty now, so forget the plugin's last value
+                    // too. Otherwise a plugin putting the same text back (the
+                    // git commit message, kept after a failed commit) wouldn't
+                    // count as a change, and the box would stay empty.
+                    area.value = String::new();
                     let submitted = UiEvent {
                         panel: id,
                         widget,
@@ -672,8 +679,12 @@ mod tests {
     fn the_key_hint_box_is_drawn_over_the_editor() {
         let mut session = app("abc");
         let space = keys::parse_keys("<space>").unwrap();
-        let hint = session.core.registry.prefix_options("normal", &space, |_| None);
-        assert!(hint.entries.len() > 12, "Space has enough keys for two columns");
+        let mut hint = session.core.registry.prefix_options("normal", &space, |_| None);
+        // Enough entries for two columns, so both layouts are drawn.
+        let entry = hint.entries[0].clone();
+        while hint.entries.len() <= 12 {
+            hint.entries.push(entry.clone());
+        }
         session.core.key_hint = Some(hint);
         let mut window = super::App {
             frame: Frame::of(&session),
