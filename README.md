@@ -56,6 +56,8 @@ first, then act, and every command acts at every dot at once.
 | `Ctrl-s` or `:write` | save the buffer to its file |
 | `Space k` | close the current buffer (refused if it has unsaved changes; `:discard-buffer` closes it anyway) |
 | `Space g` … | git (see [Git](#git)): `g` status, `c` commit, `n`/`N` next/previous change… |
+| `Space l` … | language server (see [Language servers](#language-servers)): `d` definition, `r` references, `h` hover… |
+| `Ctrl-n` (insert mode) | complete the word before the cursor |
 | `:reload`, `:reload-all` | read the file again from disk (`reload !` throws away unsaved changes) |
 | `Space m` | preview the current Markdown file in a panel beside it (again to close) |
 | `Space M` | turn the inline Markdown preview off or on (see below) |
@@ -240,6 +242,54 @@ terminal show up. After a checkout, pull, stash or discard, open buffers are
 reloaded from disk, unless they have unsaved changes. Git never waits for a
 password (it fails with a message instead); on Windows, Git Credential
 Manager asks in its own window.
+
+### Language servers
+
+Arrow talks to [language servers](https://microsoft.github.io/language-server-protocol/)
+for errors as you type, going to definitions, completion and the like.
+rust-analyzer is set up by default (`rustup component add rust-analyzer`
+installs it); a server starts when you open a file it's for.
+
+| keys | |
+|---|---|
+| `Space l d` / `Space l r` | go to the definition / list the references |
+| `Space l h` | the documentation of what's under the cursor, in a panel |
+| `Space l a` | code actions: fixes and refactors for the cursor's line |
+| `Space l n` | rename, across the project (files are edited, not saved) |
+| `Space l f` | format the file |
+| `Space l s` / `Space l S` | go to a symbol in this file / in the project |
+| `Space l e` | every diagnostic, in a list (Enter goes there) |
+| `Space l ]` / `Space l [` | next / previous diagnostic in this file |
+| `Space l i` | inlay hints (types, parameter names) on or off |
+| `Space l R` | restart the servers |
+| `Ctrl-n`, in insert mode | complete the word before the cursor |
+
+Errors and warnings are underlined, marked `●` in the gutter, with the
+message after the line; the status bar counts them (`E1 W3`) or shows what
+the server is doing ("indexing 40%"). Completion opens the menu, filtered by
+what you've typed: keep typing to narrow it, Enter inserts. While you type a
+call's arguments, the status bar shows its signature with the current
+parameter in bold. Inlay hints show after the line.
+
+To change a server's settings or add servers, have your config plugin run
+`lsp-configure` with JSON (merged into what's there; `null` removes a
+server), and allow the programs:
+
+```rust
+config::allow_programs("lsp", &["haskell-language-server-wrapper".to_string()])?;
+ed::run_command("lsp-configure", Some(r#"{
+  "rust": {"command": "rust-analyzer", "extensions": ["rs"],
+           "settings": {"rust-analyzer": {"check": {"command": "clippy"}}}},
+  "haskell": {"command": "haskell-language-server-wrapper", "args": ["--lsp"], "extensions": ["hs"]},
+  "auto_complete": true
+}"#));
+```
+
+A server has a `command`, its `args`, the file `extensions` it's for, a
+`language_id` (default: its name), `settings` (what it's told when it asks
+for configuration) and `initialization_options`. `"auto_complete": true` opens
+completion by itself after `.` or `::`, and `"inlay_hints": false` starts with
+inlay hints off.
 
 ### Concealing symbols
 

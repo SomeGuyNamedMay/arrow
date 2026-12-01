@@ -86,6 +86,9 @@ plugins/
   themes/                Rosé Pine and Catppuccin, through the themes API
   conceal/               Vim-style conceal for any language, from
                          queries/<language>/conceal.scm
+  lsp/                   language servers (rust-analyzer by default), built
+                         from Arrow's parts: server.rs (framing, requests),
+                         text.rs (positions, URIs, edits), features.rs
   claude/                Claude Code: chat panel, and an MCP server (through
                          `arrow mcp-bridge`) exposing buffers, the selection,
                          edits for approval and permission prompts
@@ -241,6 +244,18 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
     colors in `Settings::syntax_colors` (bumping `syntax_revision`).
   - **Tests** use `Session::start_configured(text, EXAMPLE_CONFIG)` with the
     example config built by `build.rs`.
+- **Language servers** (`plugins/lsp`) use no LSP-specific host support:
+  diagnostics are decorations, completion/code actions/symbols are menus,
+  references and the diagnostics list are key-driven lists, hover is a
+  widget panel (rendered with `plugins/markdown/src/render.rs`, compiled in
+  through `#[path]`), signature help is a status segment, inlay hints are
+  text after the line. Documents are sent whole after a pause (`sync`
+  timer). Positions ask for `utf-32` and fall back to UTF-16
+  (`text::Lines`). Workspace edits switch to open buffers for a moment, and
+  open other files one by one through `open-file` (continuing on its
+  `command-executed`). `editor.working-dir` gives the root for URIs. Config
+  comes from `lsp-configure` JSON; the plugin is bundled allowed to run
+  `rust-analyzer`.
 - **`arrow mcp-bridge`** (`src/mcp_bridge.rs`): `main` runs it before iced
   when the first argument is `mcp-bridge`. The process API maps the bare
   program name `arrow` (`processes::SELF_PROGRAM`) to `current_exe`, so a
@@ -382,6 +397,10 @@ breaks any plugin whose `on_event` matches every case, so give those a `_` arm.
   bundled plugins. `type_keys(&mut app, "ione<esc>")` takes Kakoune notation.
   `run(&mut app, "open-file", "Cargo.toml")` runs a command with everything
   that follows it.
+- `app()` turns the LSP plugin's rust-analyzer off (`lsp-configure` with
+  `{"rust": null}`), so opening Rust files in tests doesn't index the
+  project. `rust_analyzer_works_through_the_lsp_plugin` is `#[ignore]`d and
+  runs the real server (about 45 s): `cargo test -- --ignored`.
 - Tests run from the repo root, so the files plugin sees the real tree
   (`src/main.rs`, `Cargo.toml`, `tests/fixtures/...`).
 - Tests that write files use `test_dir(name)`, which gives an empty folder

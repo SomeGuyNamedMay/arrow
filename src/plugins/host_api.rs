@@ -193,6 +193,10 @@ impl host_editor::Host for HostState {
         self.core().editor.editor().name().to_string()
     }
 
+    fn working_dir(&mut self) -> String {
+        std::env::current_dir().map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default()
+    }
+
     fn set_buffer_name(&mut self, name: String) {
         self.core().editor.editor_mut().set_name(name);
     }

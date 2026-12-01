@@ -22,12 +22,15 @@ fn block_on<F: Future>(future: F) -> F::Output {
 }
 
 pub(crate) fn app(text: &str) -> App {
-    let app = block_on(Session::start(text, false));
+    let mut app = block_on(Session::start(text, false));
     assert!(
         message(&app).starts_with("text-tools loaded"),
         "plugins should load cleanly: {}",
         message(&app)
     );
+    // Tests open Rust files, and rust-analyzer indexing the project for each
+    // would be slow; the LSP tests turn it back on.
+    block_on(app.run_command("lsp-configure", Some(r#"{"rust": null}"#.to_string())));
     app
 }
 
@@ -1107,9 +1110,10 @@ fn event_hooks_see_commands_and_changes() {
     type_keys(&mut app, "<space>d:plugin-stats<ret>");
     let stats = message(&app);
     // Opening the menu (command-menu) and choosing from it (execute-command,
-    // which then runs plugin-stats) are commands too.
+    // which then runs plugin-stats) are commands too, and so is the test
+    // setup's lsp-configure.
     assert!(
-        stats.starts_with("seen: 3 commands (last: execute-command), 1 buffer changes"),
+        stats.starts_with("seen: 4 commands (last: execute-command), 1 buffer changes"),
         "{stats}"
     );
 }
@@ -1196,4 +1200,76 @@ fn the_claude_panel_is_driven_from_the_keyboard() {
     // And from the editor, the same answers.
     type_keys(&mut app, "<esc><space>n");
     assert_eq!(message(&app), "claude: nothing is waiting for you");
+}
+
+// ----- Language servers -----
+
+/// Wait for something that may take a language server a while.
+fn wait_long(app: &mut App, seconds: u64, done: impl Fn(&App) -> bool) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < std::time::Duration::from_secs(seconds) {
+        if deliver_until(app, &done) {
+            return true;
+        }
+    }
+    false
+}
+
+#[test]
+#[ignore = "runs rust-analyzer on this project, which takes a while; run with --ignored"]
+fn rust_analyzer_works_through_the_lsp_plugin() {
+    let mut app = app("");
+    // The default server, without building anything.
+    let quick = r#"{"rust": {"command": "rust-analyzer", "extensions": ["rs"], "initialization_options":
+        {"checkOnSave": false, "cargo": {"buildScripts": {"enable": false}}, "procMacro": {"enable": false}}}}"#;
+    run(&mut app, "lsp-configure", quick);
+    run(&mut app, "open-file", "src/config.rs:8:8");
+
+    // Hover on `user_config_dir`: its doc comment, in a panel. Ask again
+    // every few seconds until the server has indexed enough to answer.
+    let documented = |app: &App| app.core.panels.iter().any(|p| p.spec.title == "documentation");
+    let mut answered = false;
+    for _ in 0..60 {
+        run(&mut app, "lsp-hover", "");
+        if deliver_until(&mut app, documented) {
+            answered = true;
+            break;
+        }
+    }
+    assert!(answered, "no hover: {}", message(&app));
+
+    // The symbols in this file, in the menu.
+    type_keys(&mut app, "<esc>");
+    run(&mut app, "lsp-symbols", "");
+    assert!(deliver_until(&mut app, |app| app.core.panels.menu().is_some()), "{}", message(&app));
+    let symbols: Vec<String> = menu_items(&app).iter().map(|i| i.label.clone()).collect();
+    assert!(symbols.contains(&"user_cache_dir".to_string()), "{symbols:?}");
+    type_keys(&mut app, "<esc>");
+
+    // Go to definition: from a call in another file, back to config.rs.
+    run(&mut app, "open-file", "src/session/mod.rs:89:30");
+    run(&mut app, "lsp-definition", "");
+    let arrived = deliver_until(&mut app, |app| app.core.editor.editor().name() == "src/config.rs");
+    assert!(arrived, "{}", message(&app));
+    assert_eq!(app.core.editor.editor().cursor_position().0, 7, "on `pub fn user_config_dir`");
+
+    // A type error, typed (not saved): marked in the gutter, its message
+    // after the line.
+    type_keys(&mut app, "o    let wrong: u32 = \"text\";<esc>");
+    let marked = |app: &App| {
+        let editor = app.core.editor.editor();
+        let looks = editor.decorations().line_looks(editor.rope());
+        looks.get(&8).and_then(|look| look.sign.as_ref()).is_some()
+    };
+    assert!(wait_long(&mut app, 120, marked), "no diagnostic: {}", message(&app));
+
+    // Completion: the menu, filtered by what's typed; choosing inserts.
+    type_keys(&mut app, "o    std::env::var_o");
+    run(&mut app, "lsp-complete", "");
+    assert!(deliver_until(&mut app, |app| app.core.panels.menu().is_some()), "{}", message(&app));
+    let offered: Vec<String> = menu_items(&app).iter().map(|i| i.label.clone()).collect();
+    assert!(offered.iter().any(|l| l.starts_with("var_os")), "{offered:?}");
+    type_keys(&mut app, "<ret><esc>");
+    let line = app.core.editor.editor().slice(0, app.core.editor.editor().len()).lines().nth(9).unwrap_or_default().to_string();
+    assert!(line.contains("std::env::var_os"), "{line}");
 }

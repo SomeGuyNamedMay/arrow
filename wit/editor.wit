@@ -65,6 +65,9 @@ interface editor {
 
     /// The name shown in the status bar, e.g. a file path. Starts as "*scratch*".
     get-buffer-name: func() -> string;
+    /// The absolute path of the directory Arrow was started in, which
+    /// buffers' names are relative to: for `file://` URIs, say.
+    working-dir: func() -> string;
     set-buffer-name: func(name: string);
 
     /// Open a buffer named `name` holding `text`, make it current and return

@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [workspace]
-members = [".", "plugins/core", "plugins/text-tools", "plugins/files", "plugins/git", "plugins/markdown", "plugins/themes", "plugins/conceal", "plugins/claude", "plugins/config-example"]
+members = [".", "plugins/core", "plugins/text-tools", "plugins/files", "plugins/git", "plugins/markdown", "plugins/themes", "plugins/conceal", "plugins/claude", "plugins/lsp", "plugins/config-example"]
 # Plugins target wasm32-wasip2 and are built by build.rs, so plain `cargo build`
 # and `cargo test` only cover the editor itself.
 default-members = ["."]
