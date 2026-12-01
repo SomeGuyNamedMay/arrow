@@ -7,24 +7,27 @@
 //! widgets. Styles are roles (`heading`, `code`, `link`…) that are mapped to
 //! colors here, so plugin UI always matches the editor.
 //!
-//! What the user does comes out as [`UiEvent`]s. They are a type of their own
-//! (rather than the window's messages) because iced buttons need messages
-//! they can clone; the window maps them into its own.
+//! What the user does comes out as [`PanelMessage`]s: [`UiEvent`]s for the
+//! plugin, and edits to text areas, which the window keeps (see [`Areas`]).
+//! They are types of their own (rather than the window's messages) because
+//! iced buttons need messages they can clone; the window maps them into its
+//! own.
 
 use crate::theme;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use iced::font::{Style as FontStyle, Weight};
 use iced::widget::text::{Span, Wrapping};
+use iced::keyboard;
 use iced::widget::{
     Column, Id, Row, button, column, container, rich_text, row, rule, scrollable, space, span,
-    text, text_input,
+    text, text_editor, text_input,
 };
 use iced::{Border, Color, Element, Fill, Font, Length};
 use ropey::Rope;
 
 use crate::plugins::ui_types::{BoxStyle, Role, StyledSpan, TextSize, Widget, WidgetKind};
-use crate::plugins::{Content, Panel, PanelId, UiAction, UiEvent};
+use crate::plugins::{Content, Panel, PanelId, Panels, UiAction, UiEvent};
 
 
 /// How deep columns and rows may nest before the rest is left out, so a
@@ -35,13 +38,76 @@ const MAX_DEPTH: usize = 64;
 /// panel revision it was typed against.
 pub type Typed = HashMap<(PanelId, String), (u64, String)>;
 
+/// What the user did in a panel.
+#[derive(Debug, Clone)]
+pub enum PanelMessage {
+    /// Something for the panel's plugin.
+    Ui(UiEvent),
+    /// Typing in a text area: the window applies it to the area's text.
+    Edit(PanelId, String, text_editor::Action),
+    /// Ctrl-Enter in a text area: the window sends its text to the plugin as
+    /// `submitted`, and empties it.
+    Submit(PanelId, String),
+}
+
+/// A text area's text, kept by the window: an iced `text_editor` needs its
+/// content to outlive each draw.
+pub struct Area {
+    /// The plugin's `value` this was last set from. The plugin redraws its
+    /// panel often (a chat streaming in, say); the text is only put back when
+    /// the value it sends changes, so typing isn't lost.
+    pub value: String,
+    pub content: text_editor::Content,
+}
+
+/// Every text area's text, by (panel, widget id).
+pub type Areas = HashMap<(PanelId, String), Area>;
+
+/// Bring `areas` in line with the panels' widgets: new text areas start
+/// with their value, a changed value replaces what's there, and areas that
+/// are gone are forgotten.
+pub fn sync_areas(areas: &mut Areas, panels: &Panels) {
+    let mut seen = HashSet::new();
+    for panel in panels.iter() {
+        let Content::Widgets(widgets) = &panel.content else {
+            continue;
+        };
+        for widget in widgets {
+            let WidgetKind::TextArea(spec) = &widget.kind else {
+                continue;
+            };
+            let key = (panel.id, widget.id.clone());
+            if areas.get(&key).is_none_or(|area| area.value != spec.value) {
+                let area = Area {
+                    value: spec.value.clone(),
+                    content: text_editor::Content::with_text(&spec.value),
+                };
+                areas.insert(key.clone(), area);
+            }
+            seen.insert(key);
+        }
+    }
+    areas.retain(|key, _| seen.contains(key));
+}
+
+/// The iced id of a panel's input or text area, to put the cursor in it.
+pub fn input_id(panel: PanelId, widget: &str) -> Id {
+    Id::from(format!("panel-{panel}-input-{widget}"))
+}
+
 /// The scrollable's id for a panel, so the window can scroll it from keys.
 pub fn scroll_id(panel: PanelId) -> Id {
     Id::from(format!("panel-{panel}"))
 }
 
 /// Draw `panel`. `buffer` is the text of the buffer it shows, if it shows one.
-pub fn view<'a>(panel: &'a Panel, focused: bool, buffer: Option<&'a Rope>, typed: &'a Typed) -> Element<'a, UiEvent> {
+pub fn view<'a>(
+    panel: &'a Panel,
+    focused: bool,
+    buffer: Option<&'a Rope>,
+    typed: &'a Typed,
+    areas: &'a Areas,
+) -> Element<'a, PanelMessage> {
     let id = panel.id;
     // The header says how to use the panel: its keys while it has them, and
     // how to give it them while it hasn't. There's no close button; panels
@@ -67,22 +133,22 @@ pub fn view<'a>(panel: &'a Panel, focused: bool, buffer: Option<&'a Rope>, typed
         ..Default::default()
     });
 
-    let scrolled = |content: Element<'a, UiEvent>| -> Element<'a, UiEvent> {
+    let scrolled = |content: Element<'a, PanelMessage>| -> Element<'a, PanelMessage> {
         scrollable(container(content).padding(10).width(Fill))
             .id(scroll_id(id))
             .height(Fill)
             .into()
     };
-    let content: Element<'a, UiEvent> = match &panel.content {
-        Content::Widgets(widgets) => scrolled(WidgetTree::new(panel, widgets, typed).root()),
+    let content: Element<'a, PanelMessage> = match &panel.content {
+        Content::Widgets(widgets) => scrolled(WidgetTree::new(panel, widgets, typed, areas).root()),
         Content::Buffer(_) => scrolled(match buffer {
             Some(rope) => buffer_lines(rope),
             None => text("(the buffer has been closed)").color(theme::palette().panel_muted).into(),
         }),
         // Menus draw only the rows that fit, and keep the selection in view
         // themselves.
-        Content::Menu(menu) => menu.view(),
-        Content::Tree(tree) => tree.view(),
+        Content::Menu(menu) => menu.view().map(PanelMessage::Ui),
+        Content::Tree(tree) => tree.view().map(PanelMessage::Ui),
     };
     let body = container(content)
         .width(Fill)
@@ -110,7 +176,7 @@ pub fn view<'a>(panel: &'a Panel, focused: bool, buffer: Option<&'a Rope>, typed
 }
 
 /// A buffer's text, line by line, for reading.
-fn buffer_lines<'a>(rope: &Rope) -> Element<'a, UiEvent> {
+fn buffer_lines<'a>(rope: &Rope) -> Element<'a, PanelMessage> {
     // A panel is for results and logs; past this many lines, the start is
     // what matters.
     const MAX_LINES: usize = 10_000;
@@ -130,10 +196,11 @@ struct WidgetTree<'a> {
     children: Vec<Vec<usize>>,
     roots: Vec<usize>,
     typed: &'a Typed,
+    areas: &'a Areas,
 }
 
 impl<'a> WidgetTree<'a> {
-    fn new(panel: &'a Panel, widgets: &'a [Widget], typed: &'a Typed) -> Self {
+    fn new(panel: &'a Panel, widgets: &'a [Widget], typed: &'a Typed, areas: &'a Areas) -> Self {
         let mut index: HashMap<&str, usize> = HashMap::new();
         let mut children = vec![Vec::new(); widgets.len()];
         let mut roots = Vec::new();
@@ -157,10 +224,11 @@ impl<'a> WidgetTree<'a> {
             children,
             roots,
             typed,
+            areas,
         }
     }
 
-    fn root(&self) -> Element<'a, UiEvent> {
+    fn root(&self) -> Element<'a, PanelMessage> {
         let roots = self.roots.iter().map(|&i| self.build(i, 0, false));
         Column::with_children(roots).spacing(8).width(Fill).into()
     }
@@ -168,7 +236,7 @@ impl<'a> WidgetTree<'a> {
     /// Build widget `i`. `in_row` says whether it sits in a row, where text
     /// takes only the width it needs (a list's bullet beside its item) and
     /// columns share out the rest.
-    fn build(&self, i: usize, depth: usize, in_row: bool) -> Element<'a, UiEvent> {
+    fn build(&self, i: usize, depth: usize, in_row: bool) -> Element<'a, PanelMessage> {
         let widget = &self.widgets[i];
         let row = matches!(widget.kind, WidgetKind::Row);
         let kids = || {
@@ -177,10 +245,12 @@ impl<'a> WidgetTree<'a> {
                 .filter(|_| depth < MAX_DEPTH)
                 .map(move |&child| self.build(child, depth + 1, row))
         };
-        let event = |action: UiAction| UiEvent {
-            panel: self.panel.id,
-            widget: widget.id.clone(),
-            action,
+        let event = |action: UiAction| {
+            PanelMessage::Ui(UiEvent {
+                panel: self.panel.id,
+                widget: widget.id.clone(),
+                action,
+            })
         };
         match &widget.kind {
             WidgetKind::Column(style) => framed(Column::with_children(kids()).spacing(8).width(Fill).into(), *style),
@@ -192,10 +262,12 @@ impl<'a> WidgetTree<'a> {
                     .size(size(block.size))
                     .wrapping(Wrapping::WordOrGlyph)
                     .width(if in_row { Length::Shrink } else { Fill })
-                    .on_link_click(move |link: String| UiEvent {
-                        panel,
-                        widget: id.clone(),
-                        action: UiAction::LinkClicked(link),
+                    .on_link_click(move |link: String| {
+                        PanelMessage::Ui(UiEvent {
+                            panel,
+                            widget: id.clone(),
+                            action: UiAction::LinkClicked(link),
+                        })
                     })
                     .into()
             }
@@ -208,13 +280,65 @@ impl<'a> WidgetTree<'a> {
                 };
                 let (panel, id) = (self.panel.id, widget.id.clone());
                 text_input(&spec.placeholder, value)
-                    .on_input(move |text| UiEvent {
-                        panel,
-                        widget: id.clone(),
-                        action: UiAction::InputChanged(text),
+                    .id(input_id(panel, &id))
+                    .on_input(move |text| {
+                        PanelMessage::Ui(UiEvent {
+                            panel,
+                            widget: id.clone(),
+                            action: UiAction::InputChanged(text),
+                        })
                     })
                     .on_submit(event(UiAction::Submitted(value.to_string())))
                     .size(14)
+                    .into()
+            }
+            WidgetKind::TextArea(spec) => {
+                let (panel, id) = (self.panel.id, widget.id.clone());
+                let Some(area) = self.areas.get(&(panel, id.clone())) else {
+                    // The window hasn't caught up with new content yet.
+                    return text(&spec.placeholder).color(theme::palette().panel_muted).into();
+                };
+                /// Pixels per line of a text area, its padding included.
+                const LINE: f32 = 20.0;
+                let submit = PanelMessage::Submit(panel, id.clone());
+                text_editor(&area.content)
+                    .id(input_id(panel, &id))
+                    .placeholder(spec.placeholder.as_str())
+                    .size(14)
+                    .height(LINE * f32::from(spec.rows.clamp(1, 20)) + 10.0)
+                    // In the theme's colors, outlined in the accent while
+                    // it has the cursor.
+                    .style(|_, status| {
+                        let palette = theme::palette();
+                        let focused = matches!(status, text_editor::Status::Focused { .. });
+                        text_editor::Style {
+                            background: palette.panel_code_background.into(),
+                            border: Border::default()
+                                .rounded(4)
+                                .width(1)
+                                .color(if focused { palette.panel_accent } else { palette.panel_header_focused }),
+                            placeholder: palette.panel_muted,
+                            value: palette.panel_text,
+                            selection: Color { a: 0.3, ..palette.panel_accent },
+                        }
+                    })
+                    .on_action(move |action| PanelMessage::Edit(panel, id.clone(), action))
+                    // Enter starts a new line; Ctrl-Enter sends.
+                    .key_binding(move |press| {
+                        let enter = matches!(press.key, keyboard::Key::Named(keyboard::key::Named::Enter));
+                        let escape = matches!(press.key, keyboard::Key::Named(keyboard::key::Named::Escape));
+                        if enter && press.modifiers.control() {
+                            Some(text_editor::Binding::Custom(submit.clone()))
+                        } else if escape {
+                            // Leave the box but keep the panel's keys. iced
+                            // passes a plain Unfocus's Escape on, which the
+                            // panel would take as "back to the editor"; inside
+                            // a sequence, the key is used up here.
+                            Some(text_editor::Binding::Sequence(vec![text_editor::Binding::Unfocus]))
+                        } else {
+                            text_editor::Binding::from_key_press(press)
+                        }
+                    })
                     .into()
             }
             WidgetKind::Divider => rule::horizontal(1).into(),
@@ -224,7 +348,7 @@ impl<'a> WidgetTree<'a> {
 }
 
 /// A column inside its frame.
-fn framed(content: Element<'_, UiEvent>, style: BoxStyle) -> Element<'_, UiEvent> {
+fn framed(content: Element<'_, PanelMessage>, style: BoxStyle) -> Element<'_, PanelMessage> {
     match style {
         BoxStyle::Plain => content,
         BoxStyle::Code => container(content)

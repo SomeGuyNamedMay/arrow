@@ -1,8 +1,15 @@
-//! A live Markdown preview: `<space>m` (or `:markdown-preview`) opens a panel
-//! beside the editor showing the current buffer rendered, and keeps it up to
-//! date as you type and as you switch buffers. `<space>m` again, or `q` in
-//! the panel, closes it. Clicking a link to another file opens that file.
+//! Markdown previews, two ways:
 //!
+//! - **Inline** (on by default, `<space>M` or `:markdown-inline` toggles it):
+//!   `.md` buffers are drawn styled in place, with their markup hidden except
+//!   on the cursor's line. See [`inline`], the example user of the host's
+//!   `decorations` interface.
+//! - **In a panel**: `<space>m` (or `:markdown-preview`) opens a panel
+//!   beside the editor showing the current buffer rendered, and keeps it up
+//!   to date as you type and as you switch buffers. `<space>m` again, or `q`
+//!   in the panel, closes it. Clicking a link to another file opens that file.
+//!
+//! The panel is the example of a plugin with UI of its own.
 //! This is also the example of a plugin with UI of its own, through the
 //! host's `panels` interface (see `wit/arrow.wit`):
 //!
@@ -17,6 +24,7 @@
 //! 4. What the user does comes back as `ui` events, sent only to this
 //!    plugin: a clicked link, or the panel being closed.
 
+mod inline;
 mod render;
 
 use std::cell::Cell;
@@ -39,6 +47,8 @@ thread_local! {
     static PANEL: Cell<Option<u32>> = const { Cell::new(None) };
     /// The buffer it last showed, to notice switches.
     static SHOWN: Cell<Option<u32>> = const { Cell::new(None) };
+    /// Whether `.md` buffers are previewed inline.
+    static INLINE: Cell<bool> = const { Cell::new(true) };
 }
 
 struct Markdown;
@@ -50,15 +60,30 @@ impl Guest for Markdown {
             "Show the current Markdown buffer rendered in a panel (again to close it)",
             false,
         );
-        if let Err(error) = reg::bind_key("normal", "<space>m", "markdown-preview") {
-            ed::message(&format!("markdown: {error}"));
+        reg::register_command(
+            "markdown-inline",
+            "Draw Markdown buffers styled in place, with their markup hidden (again to stop)",
+            false,
+        );
+        for (keys, command) in [("<space>m", "markdown-preview"), ("<space>M", "markdown-inline")] {
+            if let Err(error) = reg::bind_key("normal", keys, command) {
+                ed::message(&format!("markdown: {error}"));
+            }
         }
-        // Typing changes the text; switching buffers happens inside commands.
+        // Typing changes the text, and so does switching buffers; switches
+        // also happen inside commands.
+        reg::subscribe(EventKind::Startup);
         reg::subscribe(EventKind::BufferChanged);
         reg::subscribe(EventKind::CommandExecuted);
     }
 
     fn run_command(name: String, _arg: Option<String>) {
+        if name == "markdown-inline" {
+            INLINE.set(!INLINE.get());
+            refresh_inline();
+            ed::message(if INLINE.get() { "inline Markdown preview on" } else { "inline Markdown preview off" });
+            return;
+        }
         if name != "markdown-preview" {
             return;
         }
@@ -72,6 +97,9 @@ impl Guest for Markdown {
     }
 
     fn on_event(event: Event) {
+        if matches!(event, Event::Startup | Event::BufferChanged) {
+            refresh_inline();
+        }
         let Some(panel) = PANEL.get() else {
             return;
         };
@@ -125,6 +153,16 @@ fn content() -> PanelContent {
         widgets.push(note("(empty)"));
     }
     PanelContent::Widgets(widgets)
+}
+
+/// Decorate the current buffer if it's Markdown and inline previews are on;
+/// otherwise make sure it has none of ours.
+fn refresh_inline() {
+    if INLINE.get() && is_markdown(&ed::get_buffer_name()) {
+        inline::decorate(&ed::slice(0, ed::len()));
+    } else {
+        inline::clear();
+    }
 }
 
 fn is_markdown(name: &str) -> bool {

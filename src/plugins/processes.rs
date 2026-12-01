@@ -34,6 +34,9 @@ use super::{Event, types};
 
 pub type ProcessId = u32;
 
+/// The program name that means Arrow's own executable.
+pub const SELF_PROGRAM: &str = "arrow";
+
 /// Most programs one plugin may have running at once.
 const MAX_PER_PLUGIN: usize = 16;
 
@@ -205,7 +208,14 @@ impl Processes {
             .clone()
             .ok_or_else(|| "programs can't be started here".to_string())?;
 
-        let mut command = Command::new(&spawn.program);
+        // The bare name `arrow` is Arrow's own executable, for helpers like
+        // `arrow mcp-bridge`, wherever Arrow was started from.
+        let program = if spawn.program == SELF_PROGRAM {
+            std::env::current_exe().map_err(|e| format!("can't find Arrow's executable: {e}"))?
+        } else {
+            std::path::PathBuf::from(&spawn.program)
+        };
+        let mut command = Command::new(program);
         command
             .args(&spawn.args)
             .envs(spawn.env)

@@ -144,9 +144,12 @@ fn describe_bindings_lists_and_explains_every_binding() {
     type_keys(&mut app, "?");
     assert!(app.core.panels.menu().is_some());
     let items = menu_items(&app);
-    // Normal-mode bindings come first, then insert mode.
+    // Normal-mode bindings come first, then insert mode (then plugins' own
+    // modes, like the Claude panel's).
     assert_eq!(items[0].annotation, "normal");
-    assert_eq!(items.last().unwrap().annotation, "insert");
+    let first = |mode: &str| items.iter().position(|item| item.annotation == mode).unwrap();
+    let last_normal = items.iter().rposition(|item| item.annotation == "normal").unwrap();
+    assert!(last_normal < first("insert"));
     // Bindings from other plugins are listed and named.
     let duplicate = items
         .iter()
@@ -1019,4 +1022,88 @@ fn event_hooks_see_commands_and_changes() {
         stats.starts_with("seen: 3 commands (last: execute-command), 1 buffer changes"),
         "{stats}"
     );
+}
+
+// ----- Decorations: inline Markdown and conceal -----
+
+/// Each concealed piece of the current buffer: (the text, what's drawn instead).
+fn concealed(app: &App) -> Vec<(String, String)> {
+    let editor = app.core.editor.editor();
+    editor
+        .decorations()
+        .touching(0, editor.len())
+        .filter_map(|d| Some((editor.slice(d.start, d.end), d.conceal.clone()?)))
+        .collect()
+}
+
+#[test]
+fn markdown_buffers_are_previewed_inline() {
+    let mut app = app("");
+    run(&mut app, "open-file", EXAMPLE_MD);
+    let hidden = concealed(&app);
+    for piece in [("# ", ""), ("*", ""), ("**", ""), ("`", ""), ("[", ""), ("](other.md)", ""), ("-", "•")] {
+        let piece = (piece.0.to_string(), piece.1.to_string());
+        assert!(hidden.contains(&piece), "{piece:?} in {hidden:?}");
+    }
+    let editor = app.core.editor.editor();
+    let lines = editor.decorations().line_looks(editor.rope());
+    assert_eq!(lines[&0].scale, 1.6, "the heading is bigger");
+    assert!(lines.values().any(|look| look.code_background), "the code block is shaded");
+
+    // Typing keeps them up to date: a new heading at the top.
+    type_keys(&mut app, "gkO## More<esc>");
+    let editor = app.core.editor.editor();
+    assert_eq!(editor.decorations().line_looks(editor.rope())[&0].scale, 1.4);
+
+    // Off, and they're gone.
+    run(&mut app, "markdown-inline", "");
+    assert!(concealed(&app).is_empty());
+}
+
+#[test]
+fn conceal_follows_each_languages_query() {
+    let mut app = app("");
+    app.syntax = Some(Syntax::new(crate::syntax::fixture_languages()).unwrap());
+    run(&mut app, "open-file", "tests/fixtures/syntax/example.demo");
+    let lets = concealed(&app).into_iter().filter(|piece| piece == &("let".to_string(), "λ".to_string())).count();
+    assert_eq!(lets, 2, "{:?}", concealed(&app));
+
+    // A new binding, made by typing: queried again from the new tree.
+    type_keys(&mut app, "gjolet arrow = 1;<esc>");
+    let hidden = concealed(&app);
+    assert!(hidden.contains(&("arrow".to_string(), "→".to_string())), "{hidden:?}");
+    let editor = app.core.editor.editor();
+    let arrow = editor.decorations().touching(0, editor.len()).find(|d| d.conceal.as_deref() == Some("→")).unwrap();
+    assert!(arrow.pad, "padded by default");
+    assert!(message(&app).is_empty(), "no errors: {}", message(&app));
+
+    // Only for buffers with a language and a query.
+    run(&mut app, "open-file", "Cargo.toml");
+    assert!(concealed(&app).is_empty());
+}
+
+#[test]
+fn the_claude_panel_is_driven_from_the_keyboard() {
+    let mut app = app("");
+    let open = |app: &App| app.core.panels.iter().count();
+    type_keys(&mut app, "<space>i");
+    assert_eq!(open(&app), 1, "Space i opens the panel");
+    assert!(app.core.panels.focused_id().is_some(), "with the keys");
+    // The panel's keys, with nothing sent yet.
+    type_keys(&mut app, "r");
+    assert_eq!(message(&app), "claude: nothing sent yet");
+    type_keys(&mut app, "y");
+    assert_eq!(message(&app), "claude: nothing is waiting for you");
+    type_keys(&mut app, "e");
+    assert_eq!(message(&app), "claude: no edit is waiting");
+    // Esc gives the editor the keys back; Space I hides and shows it.
+    type_keys(&mut app, "<esc>");
+    assert!(app.core.panels.focused_id().is_none());
+    type_keys(&mut app, "<space>I");
+    assert_eq!(open(&app), 0);
+    type_keys(&mut app, "<space>I");
+    assert_eq!(open(&app), 1);
+    // And from the editor, the same answers.
+    type_keys(&mut app, "<esc><space>n");
+    assert_eq!(message(&app), "claude: nothing is waiting for you");
 }

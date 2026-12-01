@@ -62,8 +62,9 @@ wasmtime::component::bindgen!({
 });
 
 use self::arrow::plugin::{
-    config as host_config, editor as host_editor, panels as host_panels, process as host_process,
-    registry as host_registry, status as host_status, themes as host_themes, types, ui as host_ui,
+    config as host_config, decorations as host_decorations, editor as host_editor, panels as host_panels,
+    process as host_process, registry as host_registry, status as host_status, syntax as host_syntax,
+    themes as host_themes, types, ui as host_ui,
 };
 // `Event` is already defined at this level by bindgen, because the world `use`s it.
 pub use self::arrow::plugin::types::EventKind;
@@ -79,6 +80,9 @@ const BUNDLED: &[(&str, &[u8], bool, &[&str])] = &[
     ("git", include_bytes!(concat!(env!("OUT_DIR"), "/git.wasm")), false, &["git"]),
     ("markdown", include_bytes!(concat!(env!("OUT_DIR"), "/markdown.wasm")), false, &[]),
     ("themes", include_bytes!(concat!(env!("OUT_DIR"), "/themes.wasm")), false, &[]),
+    ("conceal", include_bytes!(concat!(env!("OUT_DIR"), "/conceal.wasm")), false, &[]),
+    // Claude Code, and Arrow itself for `arrow mcp-bridge`.
+    ("claude", include_bytes!(concat!(env!("OUT_DIR"), "/claude.wasm")), false, &["claude", "arrow"]),
 ];
 
 /// What a plugin may reach outside its sandbox. By default, nothing but
@@ -173,6 +177,8 @@ pub struct Core {
     pub settings: Settings,
     /// Themes plugins have offered, and the one in use (see `themes`).
     pub themes: Themes,
+    /// Plugins' compiled syntax queries (WIT `syntax`).
+    pub queries: crate::syntax::QueryCache,
     /// Index of the config plugin: the only one that may change settings.
     pub config_plugin: Option<usize>,
     /// Commands provided by the app itself rather than a plugin (like `quit`), as
@@ -188,6 +194,14 @@ impl Core {
             editor,
             app_commands,
             ..Self::default()
+        }
+    }
+
+    /// Forget a plugin's decorations in every buffer (it was disabled).
+    pub fn remove_decorations_of(&mut self, plugin: usize) {
+        let editors = std::iter::once(&mut self.editor).chain(self.hidden.iter_mut().map(|b| &mut b.editor));
+        for editor in editors {
+            editor.editor_mut().decorations_mut().remove_all_of(plugin);
         }
     }
 
@@ -457,6 +471,7 @@ impl PluginHost {
             core.panels.close_all_of(index);
             core.status.remove_all_of(index);
             core.themes.remove_all_of(index);
+            core.remove_decorations_of(index);
             format!("plugin `{}` failed and was disabled: {e:#}", plugin.name)
         });
         self.apply_permissions(core);

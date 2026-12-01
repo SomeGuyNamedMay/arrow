@@ -469,6 +469,9 @@ impl Session {
     }
 
     async fn dispatch(&mut self, event: &Event) {
+        // Plugins handling an event see a syntax tree that matches the text,
+        // for their `syntax.captures` queries.
+        self.update_syntax();
         let kind = match event {
             Event::Startup => EventKind::Startup,
             Event::BufferChanged => EventKind::BufferChanged,

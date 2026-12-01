@@ -16,6 +16,7 @@ use std::cell::Cell;
 use ropey::Rope;
 use tree_sitter::InputEdit;
 
+use super::decorations::Decorations;
 use crate::syntax;
 
 /// Mode the editor starts in. Plugins define what it does.
@@ -75,6 +76,9 @@ pub struct Editor {
     saved_revision: u64,
     /// The last answer to `is_modified`, and the revision it was for.
     modified: Cell<Option<(u64, bool)>>,
+    /// How plugins asked for parts of the text to be drawn. Moved along with
+    /// the text on every change, like a mechanical helper (see `replace`).
+    decorations: Decorations,
 }
 
 impl Editor {
@@ -93,7 +97,16 @@ impl Editor {
             revision: 0,
             saved_revision: 0,
             modified: Cell::new(None),
+            decorations: Decorations::default(),
         }
+    }
+
+    pub fn decorations(&self) -> &Decorations {
+        &self.decorations
+    }
+
+    pub fn decorations_mut(&mut self) -> &mut Decorations {
+        &mut self.decorations
     }
 
     /// Whether the text differs from what was opened or last saved. Undoing
@@ -274,6 +287,8 @@ impl Editor {
         self.text.remove(start..end);
         self.text.insert(start, text);
         self.revision += 1;
+        // Decorations stay on the text they decorate, or go.
+        self.decorations.shift(start, end, text.chars().count());
         let last = self.len().saturating_sub(1);
         for dot in &mut self.dots {
             dot.anchor = dot.anchor.min(last);
@@ -318,6 +333,8 @@ impl Editor {
         self.edits.push(syntax::whole_text_edit(&self.text, &text));
         self.text = text;
         self.revision += 1;
+        // Nothing says where they'd be in the restored text.
+        self.decorations.clear_all();
         self.set_dots(dots);
         // `set_dots` ignores an empty list; make sure old dots fit the new text.
         let last = self.len().saturating_sub(1);

@@ -57,6 +57,7 @@ palette! {
     editor_dot: "editor.dot" = (215, 130, 126),
     editor_dot_text: "editor.dot-text" = (250, 244, 237),
     editor_insert_dot: "editor.insert-dot" = (86, 148, 159),
+    editor_code_background: "editor.code-background" = (242, 233, 225),
     // Menus, like the command menu.
     menu_background: "menu.background" = (255, 250, 243),
     menu_text: "menu.text" = (87, 82, 121),
@@ -169,6 +170,6 @@ mod tests {
         assert_eq!(palette.ansi()[1], red);
         assert!(palette.set("editor.bakground", red).is_err(), "typos are reported");
         assert!(SLOTS.contains(&"status.insert"));
-        assert_eq!(SLOTS.len(), 62);
+        assert_eq!(SLOTS.len(), 63);
     }
 }

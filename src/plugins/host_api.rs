@@ -8,8 +8,8 @@ use super::registry::PluginCommand;
 use super::panels::{Content, tree_node};
 use super::processes::Spawn;
 use super::{
-    Core, EventKind, Programs, host_config, host_editor, host_panels, host_process, host_registry,
-    host_status, host_themes, host_ui, types,
+    Core, EventKind, Programs, host_config, host_decorations, host_editor, host_panels, host_process,
+    host_registry, host_status, host_syntax, host_themes, host_ui, types,
 };
 use crate::components::text_editor::Selection;
 
@@ -344,6 +344,11 @@ impl host_panels::Host for HostState {
         self.core().panels.focus(plugin, panel);
     }
 
+    fn focus_input(&mut self, panel: u32, widget: String) -> bool {
+        let plugin = self.plugin;
+        self.core().panels.focus_input(plugin, panel, widget)
+    }
+
     fn close_panel(&mut self, panel: u32) {
         let plugin = self.plugin;
         self.core().panels.close(plugin, panel);
@@ -420,6 +425,92 @@ impl host_config::Host for HostState {
         let core = self.config_core()?;
         core.settings.allow_programs(plugin, Programs::from_list(programs));
         Ok(())
+    }
+}
+
+impl host_decorations::Host for HostState {
+    fn set_layer(
+        &mut self,
+        layer: String,
+        decorations: Vec<host_decorations::Decoration>,
+        lines: Vec<host_decorations::LineStyle>,
+    ) {
+        use crate::components::text_editor::{Decoration, LineStyle, Look, Reveal};
+        let decorations = decorations
+            .into_iter()
+            .map(|d| Decoration {
+                start: d.start as usize,
+                end: d.end as usize,
+                look: Look {
+                    role: d.role,
+                    bold: d.bold,
+                    italic: d.italic,
+                    underline: d.underline,
+                    strikethrough: d.strikethrough,
+                    code_background: d.code_background,
+                },
+                conceal: d.conceal,
+                pad: d.pad,
+                reveal: match d.reveal {
+                    host_decorations::Reveal::Never => Reveal::Never,
+                    host_decorations::Reveal::CursorLine => Reveal::CursorLine,
+                    host_decorations::Reveal::Dot => Reveal::Dot,
+                },
+            })
+            .collect();
+        let lines = lines
+            .into_iter()
+            .map(|l| LineStyle {
+                at: l.at as usize,
+                scale: l.scale,
+                code_background: l.code_background,
+            })
+            .collect();
+        let owner = self.plugin;
+        let editor = self.core().editor.editor_mut();
+        let len = editor.len();
+        editor.decorations_mut().set(owner, &layer, decorations, lines, len);
+    }
+
+    fn clear_layer(&mut self, layer: String) {
+        let owner = self.plugin;
+        self.core().editor.editor_mut().decorations_mut().clear(owner, &layer);
+    }
+}
+
+impl host_syntax::Host for HostState {
+    fn language(&mut self) -> Option<String> {
+        Some(self.core().editor.syntax_tree()?.language.clone())
+    }
+
+    fn captures(
+        &mut self,
+        query: host_syntax::Query,
+        start: u32,
+        end: u32,
+    ) -> Result<Vec<host_syntax::Capture>, String> {
+        let core = self.core();
+        let Some(tree) = core.editor.syntax_tree() else {
+            return Ok(Vec::new());
+        };
+        let editor = core.editor.editor();
+        if tree.revision != editor.revision() {
+            return Err("the syntax tree is behind the text: ask from an event, after the host reparses".to_string());
+        }
+        let source = match &query {
+            host_syntax::Query::File(name) => crate::syntax::QuerySource::File(name),
+            host_syntax::Query::Text(text) => crate::syntax::QuerySource::Text(text),
+        };
+        let captures = core.queries.captures(tree, editor.rope(), source, start as usize..end as usize)?;
+        Ok(captures
+            .into_iter()
+            .map(|c| host_syntax::Capture {
+                name: c.name,
+                start: c.start as u32,
+                end: c.end as u32,
+                properties: c.properties,
+            })
+            .collect())
     }
 }
 

@@ -15,6 +15,8 @@ const BUNDLED: &[(&str, &str)] = &[
     ("git", "git"),
     ("markdown", "markdown"),
     ("themes", "themes"),
+    ("conceal", "conceal"),
+    ("claude", "claude"),
     ("config-example", "config-example"),
 ];
 

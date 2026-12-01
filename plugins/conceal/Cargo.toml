@@ -1,0 +1,12 @@
+[package]
+name = "conceal"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Concealing for any language, from tree-sitter queries: `->` drawn as `→`, `forall` as `∀`."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+wit-bindgen = "0.63.0"

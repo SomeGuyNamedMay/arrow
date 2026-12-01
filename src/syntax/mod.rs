@@ -23,10 +23,12 @@
 //!
 //! - [`config`]: the configured languages, and the capture colors.
 //! - [`highlight`]: coloring the visible text from the tree.
+//! - [`query`]: plugins' queries over the tree (WIT `syntax`).
 //! - this module: loading grammars, choosing one per buffer, and parsing.
 
 mod config;
 mod highlight;
+mod query;
 #[cfg(test)]
 mod tests;
 
@@ -40,6 +42,7 @@ use tree_sitter::{InputEdit, Language, Parser, Point, Query, Tree, WasmStore};
 use crate::components::text_editor::TextEditor;
 use crate::plugins::BufferId;
 pub use config::{LanguageConfig, Languages};
+pub use query::{QueryCache, QuerySource, SyntaxTree};
 
 /// The colors captures get when the theme doesn't say (for tests).
 #[cfg(test)]
@@ -101,6 +104,9 @@ struct BufferSyntax {
 /// its own tree, so switching buffers doesn't mean parsing from scratch.
 pub struct Syntax {
     languages: Languages,
+    /// Where plugins' query files are (`languages.dir`, shared with each
+    /// buffer's [`SyntaxTree`]).
+    queries_dir: Arc<std::path::Path>,
     /// Owns the wasm store grammars are loaded into; shared by all buffers.
     parser: Parser,
     loaded: HashMap<String, Loaded>,
@@ -115,6 +121,7 @@ impl Syntax {
             .set_wasm_store(store)
             .map_err(|e| format!("syntax: {e}"))?;
         Ok(Self {
+            queries_dir: languages.dir.clone().into(),
             languages,
             parser,
             loaded: HashMap::new(),
@@ -140,6 +147,7 @@ impl Syntax {
                 },
             );
             editor.set_highlighter(None);
+            editor.set_syntax_tree(None);
             let Some(config) = config else {
                 return Ok(());
             };
@@ -166,6 +174,13 @@ impl Syntax {
             .map_err(|e| format!("syntax: {e}"))?;
         let tree = parse(&mut self.parser, editor.editor().rope(), current.tree.as_ref());
         current.tree = tree.clone();
+        // For plugins' queries, marked with the text's revision it matches.
+        editor.set_syntax_tree(tree.clone().map(|tree| SyntaxTree {
+            tree,
+            language: current.language.clone(),
+            revision: editor.editor().revision(),
+            dir: self.queries_dir.clone(),
+        }));
         editor.set_highlighter(match (tree, &loaded.highlights) {
             (Some(tree), Some(query)) => Some(Highlighter {
                 tree,

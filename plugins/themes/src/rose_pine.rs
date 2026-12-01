@@ -60,6 +60,7 @@ const SLOTS: &[(&str, C)] = &[
     ("editor.dot", C::Rose),
     ("editor.dot-text", C::Base),
     ("editor.insert-dot", C::Foam),
+    ("editor.code-background", C::Overlay),
     ("menu.background", C::Surface),
     ("menu.text", C::Text),
     ("menu.dim", C::Muted),

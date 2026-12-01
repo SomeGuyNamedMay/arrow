@@ -102,3 +102,33 @@ fn missing_grammars_and_bad_config_are_reported() {
     assert!(syntax.update(0, &mut editor).is_ok());
 
 }
+
+#[test]
+fn plugins_queries_capture_with_their_properties() {
+    let mut syntax = syntax();
+    let mut editor = demo_buffer("let x = 1;\nlet arrow = 2;\n");
+    syntax.update(0, &mut editor).unwrap();
+    let tree = editor.syntax_tree().unwrap();
+    assert_eq!(tree.language, "demo");
+    assert_eq!(tree.revision, editor.editor().revision());
+    let rope = editor.editor().rope();
+    let mut cache = QueryCache::default();
+
+    // From the language's `conceal.scm`.
+    let found = cache.captures(tree, rope, QuerySource::File("conceal"), 0..rope.len_chars()).unwrap();
+    let arrow = found.iter().find(|c| c.name == "arrow").unwrap();
+    assert_eq!((arrow.start, arrow.end), (15, 20));
+    assert_eq!(arrow.properties, [("conceal".to_string(), Some("→".to_string()))]);
+    assert_eq!(found.iter().filter(|c| c.name == "let").count(), 2);
+    // Only between the characters asked for.
+    let found = cache.captures(tree, rope, QuerySource::File("conceal"), 11..rope.len_chars()).unwrap();
+    assert_eq!(found.iter().filter(|c| c.name == "let").count(), 1);
+
+    // Written out; a missing file; a bad query; a path instead of a name.
+    let found = cache.captures(tree, rope, QuerySource::Text("(number) @n"), 0..rope.len_chars()).unwrap();
+    assert_eq!(found.len(), 2);
+    assert!(cache.captures(tree, rope, QuerySource::File("missing"), 0..1).unwrap().is_empty());
+    let error = cache.captures(tree, rope, QuerySource::Text("(nonsense) @n"), 0..1).unwrap_err();
+    assert!(error.contains("line 1"), "{error}");
+    assert!(cache.captures(tree, rope, QuerySource::File("../highlights"), 0..1).is_err());
+}

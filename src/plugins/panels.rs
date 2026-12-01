@@ -185,6 +185,8 @@ pub struct Panels {
     focused: Option<PanelId>,
     /// Scrolling asked for since the window last looked.
     scrolls: Vec<(PanelId, Scroll)>,
+    /// Inputs to put the cursor in, asked for since the window last looked.
+    input_focus: Vec<(PanelId, String)>,
 }
 
 impl Panels {
@@ -399,6 +401,21 @@ impl Panels {
 
     pub fn take_scrolls(&mut self) -> Vec<(PanelId, Scroll)> {
         std::mem::take(&mut self.scrolls)
+    }
+
+    /// Give `owner`'s panel the keys, and ask the window to put the cursor
+    /// in its input `widget`. False if it isn't `owner`'s open panel.
+    pub fn focus_input(&mut self, owner: usize, id: PanelId, widget: String) -> bool {
+        if !self.open.iter().any(|p| p.id == id && p.owner == owner) {
+            return false;
+        }
+        self.focused = Some(id);
+        self.input_focus.push((id, widget));
+        true
+    }
+
+    pub fn take_input_focus(&mut self) -> Vec<(PanelId, String)> {
+        std::mem::take(&mut self.input_focus)
     }
 }
 

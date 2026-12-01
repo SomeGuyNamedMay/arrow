@@ -1,4 +1,4 @@
-package arrow:plugin@0.16.0;
+package arrow:plugin@0.18.0;
 
 interface types {
     record selection {
@@ -175,6 +175,16 @@ interface types {
     /// as a card.
     enum box-style { plain, code, quote, card }
 
+    record text-area-spec {
+        placeholder: string,
+        /// The text to start with. What the user types is kept while the
+        /// plugin redraws the panel; it's replaced only when the plugin sends
+        /// a different value.
+        value: string,
+        /// Its height, in lines (1 to 20).
+        rows: u8,
+    }
+
     record input-spec {
         placeholder: string,
         /// The text to show. While the user types, the host shows what they
@@ -193,6 +203,10 @@ interface types {
         button(string),
         /// A one-line text box. Typing sends `input-changed`, Enter `submitted`.
         input(input-spec),
+        /// A box for several lines of text. Enter starts a new line;
+        /// Ctrl-Enter sends `submitted` with the text and empties the box.
+        /// Typing sends nothing.
+        text-area(text-area-spec),
         divider,
         spacer,
     }
@@ -413,7 +427,9 @@ interface registry {
 /// never blocks: the host queues the bytes and feeds them to the program.
 interface process {
     record command {
-        /// The program: a name to look up on the PATH, or a path.
+        /// The program: a name to look up on the PATH, or a path. The bare
+        /// name "arrow" is Arrow's own executable, wherever it is, for its
+        /// helpers (`arrow mcp-bridge`; see the Claude plugin).
         program: string,
         args: list<string>,
         /// Working directory. None: the directory Arrow was started in.
@@ -547,6 +563,10 @@ interface panels {
     set-panel-content: func(panel: u32, content: panel-content) -> bool;
     /// Give a panel the keys, or with none, give them back to the editor.
     focus-panel: func(panel: option<u32>);
+    /// Give a panel the keys and put the cursor in one of its inputs or text
+    /// areas, ready to type. False if the panel is gone or isn't this
+    /// plugin's.
+    focus-input: func(panel: u32, widget: string) -> bool;
     close-panel: func(panel: u32);
 }
 
@@ -570,6 +590,112 @@ interface ui {
     /// level); it is marked complete even if `nodes` is empty. Nodes already
     /// present are kept.
     add-tree-nodes: func(parent: option<string>, nodes: list<tree-node>);
+}
+
+/// Decorations: how parts of the current buffer are drawn, without changing
+/// its text. Styles (a color from the theme, bold, a background), text drawn
+/// in place of other text ("conceal": `->` shown as `→`, `**` hidden), and
+/// bigger or shaded lines. Plugins use them for things like an inline
+/// Markdown preview, or Unicode symbols in source code.
+///
+/// Each plugin's decorations are kept in named layers, per buffer. Setting a
+/// layer replaces what it held. When the text changes, the host moves
+/// decorations after the change along with the text and drops the ones the
+/// change touched, so a plugin can recompute them in its own time (from a
+/// `buffer-changed` event, say). They go when the plugin is disabled.
+///
+/// Positions are character indices, end exclusive. Where decorations
+/// overlap, later layers, and later decorations within a layer, win.
+interface decorations {
+    use types.{role};
+
+    /// When concealed text is shown as it really is, so it can be edited.
+    enum reveal {
+        /// Never: it's always drawn as its replacement.
+        never,
+        /// While a dot is on one of its lines.
+        cursor-line,
+        /// While a dot touches it.
+        dot,
+    }
+
+    record decoration {
+        start: u32,
+        end: u32,
+        /// The text's color, from the theme. None: its syntax color.
+        role: option<role>,
+        bold: bool,
+        italic: bool,
+        underline: bool,
+        strikethrough: bool,
+        /// Drawn on the code background (theme slot `editor.code-background`).
+        code-background: bool,
+        /// Draw this instead of the text: "" hides it, "→" replaces it. Only
+        /// within a line: a newline is never concealed.
+        conceal: option<string>,
+        /// With `conceal`: pad the replacement with spaces to the width of
+        /// what it replaces, so the columns after it stay where they were.
+        pad: bool,
+        /// With `conceal`: when the real text shows instead.
+        reveal: reveal,
+    }
+
+    record line-style {
+        /// Any character on the line (its start, say). The style moves with it.
+        at: u32,
+        /// Text size, as a percentage of the editor's: 100 is normal, 150 half
+        /// as big again. From 50 to 300.
+        scale: u16,
+        /// Drawn on the code background, across the whole line.
+        code-background: bool,
+    }
+
+    /// Replace this plugin's layer `layer` (any name) in the current buffer.
+    /// Ranges outside the text are dropped.
+    set-layer: func(layer: string, decorations: list<decoration>, lines: list<line-style>);
+    /// Empty this plugin's layer in the current buffer.
+    clear-layer: func(layer: string);
+}
+
+/// The syntax tree the host keeps for highlighting, for plugins to query.
+///
+/// The host parses each buffer with the tree-sitter grammar its language
+/// calls for (`config.add-language`). Running queries over that tree is fast
+/// in the host and slow in a plugin, so plugins ask the host to run them and
+/// get back what matched: to find every `->` that really is an operator, say,
+/// rather than one inside a string.
+interface syntax {
+    /// What a query captured.
+    record capture {
+        /// The capture's name, without the `@`.
+        name: string,
+        /// Characters `start..end`, end exclusive.
+        start: u32,
+        end: u32,
+        /// The match's `#set!` properties (`(#set! conceal "→")` gives
+        /// ("conceal", some("→"))), those for this capture included.
+        properties: list<tuple<string, option<string>>>,
+    }
+
+    variant query {
+        /// A query file for the buffer's language, by name:
+        /// `<config>/queries/<language>/<name>.scm`. A missing file
+        /// captures nothing.
+        file(string),
+        /// A query written out, in tree-sitter's query language.
+        text(string),
+    }
+
+    /// The current buffer's language, if it has one.
+    language: func() -> option<string>;
+
+    /// Run a query over the current buffer's tree, between two character
+    /// indices (end exclusive). Compiled queries are kept, so asking again is
+    /// cheap. Nothing if the buffer has no language. An error if the query
+    /// doesn't compile, or if the text has changed since the tree was last
+    /// brought up to date; the host does that before every event, so ask from
+    /// an event (`buffer-changed`, say) rather than straight after an edit.
+    captures: func(query: query, start: u32, end: u32) -> result<list<capture>, string>;
 }
 
 /// Themes: the colors Arrow draws with. Any plugin may offer themes; the
@@ -615,6 +741,8 @@ world plugin {
     import status;
     import config;
     import themes;
+    import decorations;
+    import syntax;
     use types.{event};
 
     /// Called once when the plugin loads. Register modes, commands, keys and

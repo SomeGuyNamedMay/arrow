@@ -10,10 +10,13 @@
 //! - [`terminal`]: the scratchpad terminal under the status bar.
 //! - [`theme`]: every color, by name, for the config plugin to set.
 //! - [`config`]: where the user's plugins, grammars and settings live.
+//! - [`mcp_bridge`]: `arrow mcp-bridge`, which lets a plugin be an MCP server
+//!   (for the Claude plugin).
 
 mod app;
 mod components;
 mod config;
+mod mcp_bridge;
 mod plugins;
 mod session;
 mod syntax;
@@ -23,6 +26,11 @@ mod theme;
 use app::App;
 
 fn main() -> iced::Result {
+    // `arrow mcp-bridge …` is a helper plugins run, not the editor.
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("mcp-bridge") {
+        std::process::exit(mcp_bridge::run(&args[1..]));
+    }
     iced::application(App::new, App::update, App::view)
         .title("Arrow")
         .theme(iced::Theme::Dark)

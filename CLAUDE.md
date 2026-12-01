@@ -42,7 +42,13 @@ src/
                          keys.rs (keys → xterm bytes), view.rs, config.rs
   session/tests.rs       end-to-end tests through the bundled plugins
   config.rs              user config dir (%APPDATA%\arrow, ~/.config/arrow)
+  mcp_bridge.rs          `arrow mcp-bridge serve|connect`: lets a plugin be
+                         an MCP server (relays lines over a localhost socket)
   theme.rs               every color the host draws, as named slots
+  components/text_editor/decorations.rs  plugins' decorations, kept on each
+                         buffer's Editor and shifted on every edit
+  syntax/query.rs        plugins' tree-sitter queries (`syntax` interface),
+                         SyntaxTree, QueryCache
   plugins/themes.rs      themes plugins offer, the chosen one, resolving
   plugins/settings.rs    what the config plugin set (languages, terminal,
                          permissions), on `Core::settings`
@@ -68,8 +74,14 @@ plugins/
   text-tools/            sort-lines, duplicate-line, count-words, event hooks
   files/                 ranger-style file manager, buffer list and switching
   git/                   `git status` menu: the example user of the process API
-  markdown/              live Markdown preview: the example user of panels
+  markdown/              Markdown previews: in a panel (the example user of
+                         panels) and inline (src/inline.rs, of decorations)
   themes/                Rosé Pine and Catppuccin, through the themes API
+  conceal/               Vim-style conceal for any language, from
+                         queries/<language>/conceal.scm
+  claude/                Claude Code: chat panel, and an MCP server (through
+                         `arrow mcp-bridge`) exposing buffers, the selection,
+                         edits for approval and permission prompts
   config-example/        an example config plugin (built, not bundled; tests
                          load it)
 tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
@@ -87,7 +99,11 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
       (`Editor::replace_shifting`);
     - `line-start`, `line-end` and `line-index` use the rope's line index;
     - undo snapshots (`src/plugins/snapshots.rs`) are rope clones with a
-      revision counter.
+      revision counter;
+    - decorations (`text_editor/decorations.rs`) shift with the text in
+      `Editor::replace` (dropped where an edit touches them, all cleared by
+      `restore`), so they're never drawn over the wrong text;
+    - `syntax.captures` runs plugins' queries over the host's tree.
   - **Keep the core plugin off the slow paths.** Never copy the whole buffer
     into it (`slice(0, len)`) and never loop over `char-at`. Use the helpers,
     or core's `char_at` window, which must be cleared (`forget_window`) after
@@ -120,7 +136,11 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
   changes languages or capture colors (`Settings::syntax_revision`),
   `update_syntax` rebuilds `Syntax`. Each batch's edits are reparsed
   incrementally in `Session::update_syntax`; only visible lines are
-  highlighted. tree-sitter brings its own wasmtime (48), separate from the
+  highlighted. `update_syntax` also runs at the start of `Session::dispatch`,
+  so plugins handling any event query a tree that matches the text: each
+  buffer's `TextEditor::syntax_tree` carries the editor revision it was parsed
+  at, and `captures` refuses a stale one. Plugin query files are
+  `<config>/queries/<lang>/<name>.scm` (names only, no paths). tree-sitter brings its own wasmtime (48), separate from the
   plugin engine (50).
 - **Saving is the host's job.** `write` is an app command, next to `quit`, in
   `session/mod.rs`. Plugins can bind it or `run-command` it, but they can't
@@ -210,6 +230,13 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
     colors in `Settings::syntax_colors` (bumping `syntax_revision`).
   - **Tests** use `Session::start_configured(text, EXAMPLE_CONFIG)` with the
     example config built by `build.rs`.
+- **`arrow mcp-bridge`** (`src/mcp_bridge.rs`): `main` runs it before iced
+  when the first argument is `mcp-bridge`. The process API maps the bare
+  program name `arrow` (`processes::SELF_PROGRAM`) to `current_exe`, so a
+  plugin allowed `arrow` can start it. `serve` prints one JSON line (port and
+  the MCP config file it wrote, which names `connect` with a random token),
+  then copies lines between its stdio and the client's connection. The
+  Claude plugin is bundled with programs `claude` and `arrow`.
 - **Panels** (`src/plugins/panels.rs`, drawn by `src/components/panel.rs`):
   - **Where state lives:** panels are on `Core::panels`, because plugins
     change them during calls. Only the owner can change or close one; a
@@ -246,6 +273,14 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
   - **Typed text** is kept in `App::typed`, tagged with the panel revision it
     was typed against. New content from the plugin (a new revision) puts the
     plugin's value back.
+  - **Text areas** (iced `text_editor`) keep their `Content` in `App::areas`,
+    synced with the panels on every `Message::Done` (`panel::sync_areas`):
+    the text is replaced only when the plugin's `value` changes, so a panel
+    redrawn while the user types keeps the typing. Their edits and Ctrl-Enter
+    come out of `panel::view` as `PanelMessage::Edit`/`Submit` (not
+    `UiEvent`s; no plugin call per key), and `Submit` empties the box and
+    sends `submitted`. `focus-input` queues `Panels::take_input_focus`, which
+    `App` turns into iced `operation::focus` on `panel::input_id`.
   - **Clicks:** `with_panels` wraps each panel, and the editor, in a
     `mouse_area`, so a click gives that area the keys. It reports
     `Layout::Focus`, which becomes `Message::Focus` and then

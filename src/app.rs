@@ -9,7 +9,7 @@ use iced::{Element, Fill, FillPortion, Subscription, Task, keyboard};
 use ropey::Rope;
 
 use crate::components::keys::{self, KeyPress};
-use crate::components::panel::{self, Typed};
+use crate::components::panel::{self, Areas, PanelMessage, Typed};
 use crate::components::status_bar;
 use crate::components::text_editor::TextEditor;
 use crate::config::user_config_dir;
@@ -60,6 +60,8 @@ pub struct App {
     /// What the user has typed into panels' text boxes. It's kept here, not in
     /// the session, so typing shows at once even while plugins are busy.
     typed: Typed,
+    /// Panels' text areas, kept here for the same reason.
+    areas: Areas,
     /// The terminal under the status bar. It lives here rather than in the
     /// session so it keeps running, and drawing, while plugins work.
     terminal: Panel,
@@ -83,6 +85,8 @@ pub enum Message {
     Focus(Option<PanelId>),
     /// The user clicked a status bar segment with this command.
     Run(String),
+    /// Typing in a panel's text area, or sending its text.
+    Area(PanelMessage),
 }
 
 /// What the editor-and-panels layout reports. Its own type because iced's
@@ -93,6 +97,7 @@ enum Layout {
     Ui(UiEvent),
     Focus(Option<PanelId>),
     Run(String),
+    Area(PanelMessage),
 }
 
 impl std::fmt::Debug for Message {
@@ -105,6 +110,7 @@ impl std::fmt::Debug for Message {
             Message::Ui(event) => f.debug_tuple("Ui").field(event).finish(),
             Message::Focus(panel) => f.debug_tuple("Focus").field(panel).finish(),
             Message::Run(command) => f.debug_tuple("Run").field(command).finish(),
+            Message::Area(_) => f.debug_tuple("Area").finish(),
         }
     }
 }
@@ -166,6 +172,7 @@ impl App {
             inbox: VecDeque::new(),
             outputs: Vec::new(),
             typed: Typed::new(),
+            areas: Areas::new(),
             terminal: Panel::new(terminal_config),
             terminal_revision: 0,
         };
@@ -193,6 +200,12 @@ impl App {
                 // Scrolling the focused panel asked for, done by iced.
                 for (id, scroll) in session.core.panels.take_scrolls() {
                     tasks.push(scroll_task(id, scroll));
+                }
+                // Text areas follow their panels; then the cursor goes where
+                // plugins asked.
+                panel::sync_areas(&mut self.areas, &session.core.panels);
+                for (id, widget) in session.core.panels.take_input_focus() {
+                    tasks.push(operation::focus(panel::input_id(id, &widget)));
                 }
                 // The first time: stream programs' output in as messages.
                 if let Some(events) = session.process_events.take() {
@@ -228,6 +241,24 @@ impl App {
                 }
             }
             Message::Run(command) => self.outputs.push(External::Run(command)),
+            Message::Area(PanelMessage::Edit(id, widget, action)) => {
+                if let Some(area) = self.areas.get_mut(&(id, widget)) {
+                    area.content.perform(action);
+                }
+            }
+            Message::Area(PanelMessage::Submit(id, widget)) => {
+                if let Some(area) = self.areas.get_mut(&(id, widget.clone())) {
+                    let text = area.content.text();
+                    area.content = iced::widget::text_editor::Content::new();
+                    let submitted = UiEvent {
+                        panel: id,
+                        widget,
+                        action: UiAction::Submitted(text),
+                    };
+                    self.outputs.push(External::Ui(submitted));
+                }
+            }
+            Message::Area(PanelMessage::Ui(event)) => return self.update(Message::Ui(event)),
         }
         tasks.push(self.pump());
         self.terminal.sync_size();
@@ -291,18 +322,19 @@ impl App {
                 let core = &session.core;
                 let editor = editor_area(&core.editor, &core.status, core.buffer_id);
                 let core = &session.core;
-                with_panels(editor, &core.panels, |id| core.buffer_text(id), &self.typed)
+                with_panels(editor, &core.panels, |id| core.buffer_text(id), &self.typed, &self.areas)
             }
             None => {
                 let frame = &self.frame;
                 let editor = editor_area(&frame.editor, &frame.status, frame.buffer_id);
-                with_panels(editor, &frame.panels, |id| frame.panel_buffers.get(&id), &self.typed)
+                with_panels(editor, &frame.panels, |id| frame.panel_buffers.get(&id), &self.typed, &self.areas)
             }
         };
         let main = main.map(|layout| match layout {
             Layout::Ui(event) => Message::Ui(event),
             Layout::Focus(panel) => Message::Focus(panel),
             Layout::Run(command) => Message::Run(command),
+            Layout::Area(message) => Message::Area(message),
         });
         match self.terminal.view() {
             Some(terminal) => column![main, terminal].into(),
@@ -331,6 +363,7 @@ fn with_panels<'a>(
     panels: &'a Panels,
     buffer_text: impl Fn(BufferId) -> Option<&'a Rope>,
     typed: &'a Typed,
+    areas: &'a Areas,
 ) -> Element<'a, Layout> {
     if panels.iter().next().is_none() {
         return editor;
@@ -339,7 +372,10 @@ fn with_panels<'a>(
     let editor: Element<'a, Layout> = mouse_area(editor).on_press(Layout::Focus(None)).into();
     let draw = |p: &'a crate::plugins::Panel| -> Element<'a, Layout> {
         let buffer = p.buffer().and_then(&buffer_text);
-        let drawn = panel::view(p, focused == Some(p.id), buffer, typed).map(Layout::Ui);
+        let drawn = panel::view(p, focused == Some(p.id), buffer, typed, areas).map(|message| match message {
+            PanelMessage::Ui(event) => Layout::Ui(event),
+            other => Layout::Area(other),
+        });
         mouse_area(drawn).on_press(Layout::Focus(Some(p.id))).into()
     };
     let share = |p: &crate::plugins::Panel| u16::from(p.spec.size);
@@ -433,6 +469,7 @@ mod tests {
             inbox: VecDeque::new(),
             outputs: Vec::new(),
             typed: Typed::new(),
+            areas: Areas::new(),
             terminal: Panel::new(TerminalConfig::default()),
             terminal_revision: 0,
         };
@@ -482,6 +519,7 @@ mod tests {
             inbox: VecDeque::new(),
             outputs: Vec::new(),
             typed: Typed::new(),
+            areas: Areas::new(),
             terminal: Panel::new(TerminalConfig::default()),
             terminal_revision: 0,
         };
@@ -500,5 +538,73 @@ mod tests {
         let _ = window.update(Message::Ui(typed));
         assert_eq!(window.typed[&(widgets, "name".to_string())].1, "Ada");
         assert_eq!(window.outputs.len(), 1, "and the plugin will hear of it");
+    }
+
+    #[test]
+    fn text_areas_keep_typing_until_sent() {
+        use crate::plugins::Content;
+        use crate::plugins::ui_types::{PanelSpec, TextAreaSpec, Widget, WidgetKind};
+        use iced::widget::text_editor::{Action, Edit};
+
+        let mut session = app("abc");
+        let area = |value: &str| {
+            vec![Widget {
+                id: "prompt".into(),
+                parent: None,
+                kind: WidgetKind::TextArea(TextAreaSpec {
+                    placeholder: "ask".into(),
+                    value: value.into(),
+                    rows: 3,
+                }),
+            }]
+        };
+        let spec = PanelSpec {
+            title: "chat".into(),
+            placement: Placement::Right,
+            size: 30,
+            mode: None,
+        };
+        let id = session.core.panels.open(1, spec, Content::Widgets(area(""))).unwrap();
+        // A plugin can put the cursor in it.
+        assert!(session.core.panels.focus_input(1, id, "prompt".into()));
+        assert!(!session.core.panels.focus_input(2, id, "prompt".into()), "only its owner");
+        assert_eq!(session.core.panels.take_input_focus(), [(id, "prompt".to_string())]);
+
+        let mut window = super::App {
+            frame: Frame::of(&session),
+            session: Some(Box::new(session)),
+            inbox: VecDeque::new(),
+            outputs: Vec::new(),
+            typed: Typed::new(),
+            areas: Areas::new(),
+            terminal: Panel::new(TerminalConfig::default()),
+            terminal_revision: 0,
+        };
+        let key = (id, "prompt".to_string());
+        let sync = |window: &mut super::App| {
+            let panels = &window.session.as_ref().unwrap().core.panels;
+            panel::sync_areas(&mut window.areas, panels);
+        };
+        sync(&mut window);
+        let _ = window.view();
+
+        // Typing, over two lines.
+        for c in "hi\nthere".chars() {
+            let edit = if c == '\n' { Edit::Enter } else { Edit::Insert(c) };
+            let _ = window.update(Message::Area(PanelMessage::Edit(id, "prompt".into(), Action::Edit(edit))));
+        }
+        assert_eq!(window.areas[&key].content.text(), "hi\nthere");
+        // The plugin redrawing its panel with the same value keeps it.
+        sync(&mut window);
+        assert_eq!(window.areas[&key].content.text(), "hi\nthere");
+
+        // Sending hands the plugin the text, and empties the box.
+        window.session.take(); // busy, so the event waits
+        let _ = window.update(Message::Area(PanelMessage::Submit(id, "prompt".into())));
+        assert_eq!(window.areas[&key].content.text(), "");
+        match &window.outputs[..] {
+            [External::Ui(UiEvent { action: UiAction::Submitted(text), .. })] => assert_eq!(text, "hi\nthere"),
+            other => panic!("expected the text to be sent: {other:?}"),
+        }
     }
 }

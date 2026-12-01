@@ -507,6 +507,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "claude"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "wit-bindgen 0.63.0",
+]
+
+[[package]]
 name = "clipboard-win"
 version = "5.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -573,6 +581,13 @@ checksum = "4356eba6976435498d05a311ee9fc486da3bc81c200d3f0d7dd9703b41913f92"
 dependencies = [
  "bytes",
  "memchr",
+]
+
+[[package]]
+name = "conceal"
+version = "0.1.0"
+dependencies = [
+ "wit-bindgen 0.63.0",
 ]
 
 [[package]]

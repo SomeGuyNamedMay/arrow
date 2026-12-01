@@ -57,6 +57,12 @@ first, then act, and every command acts at every dot at once.
 | `Space k` | close the current buffer (refused if it has unsaved changes; `:discard-buffer` closes it anyway) |
 | `Space g` | list the files git reports as changed, and open one |
 | `Space m` | preview the current Markdown file in a panel beside it (again to close) |
+| `Space M` | turn the inline Markdown preview off or on (see below) |
+| `Space i` | open the Claude Code panel and type a message (see below) |
+| `Space I` | show or hide the Claude panel |
+| `Space y`, `Space n` | accept or reject what Claude is waiting on: an edit, or running a tool |
+| `Space Y` | accept everything Claude is waiting on |
+| `Space e` | go to the edit Claude proposes |
 | `Ctrl-w` or click | move the keys to the next panel (or the one clicked), and back to the editor |
 | `Ctrl-t` | open the terminal and type into it (in the terminal: back to the editor) |
 | `Alt-t` | show or hide the terminal |
@@ -191,6 +197,91 @@ The colors come from the theme in use (see [Themes](#themes)).
 The language follows the buffer's file extension, and the tree is updated
 incrementally as you edit.
 
+### Concealing symbols
+
+Like Vim's `conceal`, the bundled conceal plugin draws text as something
+else, such as `->` as `→`, `\` as `λ` or `forall` as `∀`, while the file
+keeps the real text. It works for any language with a grammar: add a query
+next to its highlights, `queries/<language>/conceal.scm`, where each pattern
+says what to draw with `#set!`:
+
+```scheme
+; queries/haskell/conceal.scm
+((operator) @op (#eq? @op "->") (#set! conceal "→"))
+((operator) @op (#eq? @op "=>") (#set! conceal "⇒"))
+((operator) @op (#eq? @op "<-") (#set! conceal "←"))
+("forall" @kw (#set! conceal "∀"))
+```
+
+Because it's a tree-sitter query, an `->` inside a string or a comment is
+left alone. (The node names, here `operator`, are the grammar's: see its
+`highlights.scm` for the ones to use.) A symbol shows as it really is while a
+dot touches it, so you can edit it. Per pattern, `(#set! reveal "line")`
+shows it whenever the cursor is on its line, and `"never"` never does. The
+replacement is padded with spaces to the width of what it replaces, so the
+columns after it don't move; `(#set! pad "false")` turns that off.
+`:conceal-toggle` turns concealing off and on.
+
+### Inline Markdown preview
+
+`.md` files are drawn styled in place, like Obsidian's live preview:
+headings bigger, `*emphasis*` in italics, `` `code` `` on a shaded
+background, links underlined, bullets as `•`, code blocks shaded and quotes
+behind a bar. The markup (`#`, `**`, backticks, `](url)`) is hidden except on
+the line the cursor is on, where it shows so you can edit it. `Space M` turns
+it off and on. (For a rendered preview in a panel, `Space m`.)
+
+### Claude Code
+
+`Space i` opens a panel beside the editor with a prompt box at the top
+(Enter starts a new line, `Ctrl-Enter` sends) and the conversation under it,
+newest first. Claude Code runs in the background, and it works with the
+editor rather than around it:
+
+- it can see what you have selected and the files you have open, unsaved
+  changes included (Arrow tells it which file you're in with each message);
+- it changes files only by proposing edits: each edit is made in the buffer
+  and highlighted, and the panel shows the diff. Accept it (`Space y`) and
+  the file is saved; reject it (`Space n`) and it's undone; `Space e` takes
+  you to it. Claude Code's own file-writing tools are turned off;
+- when it wants to do something that needs permission, such as running a
+  shell command, the panel asks you to allow or deny it.
+
+It's all on the keyboard. In the prompt box, `Esc` leaves the box, and the
+panel then has the keys (it lists them as you go):
+
+| key | |
+|---|---|
+| `i`, `a`, `Enter` | back to the prompt box |
+| `y`, `n` | accept / reject (or allow / deny) what's waiting |
+| `Y` | accept everything waiting |
+| `e` | go to the proposed edit, in the editor |
+| `c`, `Ctrl-c` | stop Claude's reply (the next message carries on the conversation) |
+| `r` | send your last message again |
+| `N` | start a new conversation |
+| `j` `k`, `q`, `Esc` | scroll, close the panel, back to the editor |
+
+The status bar shows what Claude is doing (`claude: working…`, `claude:
+waiting for you`, the number of edits you've accepted).
+
+It needs [Claude Code](https://docs.anthropic.com/en/docs/claude-code)
+installed, as `claude` on your PATH. If it's somewhere else, point the plugin
+at it from your config plugin, and allow it to run that path:
+
+```rust
+config::allow_programs("claude", &[path.to_string()])?;
+ed::run_command("claude-program", Some(path));
+```
+
+How it works: the plugin is an MCP server for Claude Code, with tools
+(`get_selection`, `get_open_buffers`, `get_buffer`, `propose_edit` and
+`approve`) answered from the editor. A sandboxed plugin can't open the socket
+MCP needs, so Arrow carries the messages: the plugin runs `arrow mcp-bridge
+serve`, which listens on a local port and writes an MCP config that has
+Claude Code run `arrow mcp-bridge connect`; the two halves then pass the
+messages between Claude Code and the plugin. Only a program that knows a
+random token from that config can connect.
+
 ## Writing plugins
 
 A plugin is a WebAssembly component for the `plugin` world in
@@ -209,7 +300,9 @@ A plugin is a WebAssembly component for the `plugin` world in
 - run programs and talk to them through their standard input and output, if
   the user allows it (see below);
 - show UI of their own in panels beside or below the editor (see below);
-- add segments to the status bar (see below).
+- add segments to the status bar (see below);
+- change how parts of a buffer are drawn, with decorations (see below);
+- query the syntax tree the editor keeps for each buffer (see below).
 
 The easiest way to write one is Rust with
 [`wit-bindgen`](https://github.com/bytecodealliance/wit-bindgen), as the
@@ -230,7 +323,10 @@ of the window, showing either widgets or a buffer's text. The widgets are:
 
 - styled text, with roles such as heading, code or link, and sizes;
 - columns, which can be framed as code, a quote or a card;
-- rows, buttons, one-line text inputs, dividers and spacers.
+- rows, buttons, dividers and spacers;
+- one-line text inputs, and text areas of several lines (Enter starts a new
+  line, `Ctrl-Enter` sends the text and empties the box). `focus-input` puts
+  the cursor in either, ready to type.
 
 Arrow draws the panel in its own colors, and plugins don't draw anything
 themselves. Because WIT can't describe a tree directly, a panel's widgets are
@@ -303,10 +399,42 @@ config::allow_programs("proof", &["coqtop".to_string()])?;
 
 A bare name like `coqtop` allows that program as found on your PATH, and only
 when the plugin asks for it by bare name. A path allows exactly that file. A
-plugin that is disabled after a crash has its programs stopped.
+plugin that is disabled after a crash has its programs stopped. The name
+`arrow` means Arrow's own executable, for its helpers (`arrow mcp-bridge`).
 
 [`plugins/git`](plugins/git) is a small example: `Space g` runs `git status`
 and lists the changed files in a menu to open.
+
+### Decorations
+
+The `decorations` interface changes how a buffer is drawn without changing
+its text. A decoration covers a range of characters and can:
+
+- color it from the theme (`role`), and make it bold, italic, underlined,
+  struck through, or put it on the code background;
+- conceal it: draw other text instead (`"→"`), or nothing (`""`), optionally
+  padded to the width of what it replaces;
+- say when concealed text shows as it really is: never, while a dot is on
+  its line, or while a dot touches it.
+
+Line styles make a whole line bigger (`scale`, a percentage) or shade it.
+Each plugin's decorations live in named layers per buffer, and setting a
+layer replaces it. When the text changes, the editor moves decorations along
+with it and drops the ones the change touched, so the plugin can recompute
+them from the `buffer-changed` event that follows.
+
+[`plugins/markdown`](plugins/markdown/src/inline.rs) (the inline preview) and
+[`plugins/conceal`](plugins/conceal) are the examples.
+
+### The syntax tree
+
+The `syntax` interface runs tree-sitter queries over the tree the editor
+already keeps for highlighting, and returns what they captured, with each
+pattern's `#set!` properties. A query is written out, or named after a file
+in `queries/<language>/` (`file("conceal")`). Compiled queries are kept, so
+asking on every change is cheap. The tree is brought up to date before every
+event, so ask from an event handler; straight after an edit of your own the
+tree is behind, and `captures` says so.
 
 ## How it's built
 
