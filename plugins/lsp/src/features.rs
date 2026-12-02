@@ -46,6 +46,9 @@ pub struct Ui {
     queue: Queue,
     /// The buffer to come back to after editing other files.
     back_to: Option<u32>,
+    /// The last inlay hints: (server, URI, answer), to draw again when code
+    /// lenses take or give back lines.
+    inlay: Option<(usize, String, Value)>,
 }
 
 pub fn command(lsp: &mut Lsp, name: &str, arg: &str) {
@@ -61,6 +64,8 @@ pub fn command(lsp: &mut Lsp, name: &str, arg: &str) {
             }
         }
         "lsp-workspace-symbols" => ask(lsp, Asking::WorkspaceSymbol, "Symbols in the project matching:", ""),
+        "lsp-code-lens" => crate::lens::menu(lsp),
+        "lsp-code-lens-run" => crate::lens::run(lsp, arg),
         _ => request(lsp, name),
     }
 }
@@ -175,6 +180,8 @@ pub fn answered(lsp: &mut Lsp, n: usize, pending: Pending, result: Value) {
         Pending::InlayHints(uri) => inlay_hints(lsp, n, &uri, &result),
         Pending::Highlights(uri) => highlights(lsp, n, &uri, &result),
         Pending::Signature => signature(&result),
+        Pending::CodeLens(uri) => crate::lens::answered(lsp, n, uri, result),
+        Pending::CodeLensResolve { uri, index, generation } => crate::lens::resolved(lsp, &uri, index, generation, result),
         Pending::Initialize | Pending::Ignore => {}
     }
 }
@@ -195,7 +202,9 @@ pub fn show_diagnostics(lsp: &mut Lsp) {
     let name = ed::get_buffer_name();
     let uri = text::uri(&lsp.root, &name);
     let Some(found) = lsp.diagnostics.get(&uri).cloned() else {
-        return decorations::clear_layer(DIAGNOSTICS);
+        decorations::clear_layer(DIAGNOSTICS);
+        // Lenses give way to diagnostics, line by line.
+        return crate::lens::show(lsp);
     };
     let utf16 = lsp.servers.iter().find(|s| s.open.contains_key(&uri)).is_none_or(|s| s.utf16);
     let text = ed::slice(0, ed::len());
@@ -244,10 +253,11 @@ pub fn show_diagnostics(lsp: &mut Lsp) {
         })
         .collect();
     decorations::set_layer(DIAGNOSTICS, &underlines, &styles);
+    crate::lens::show(lsp);
 }
 
 pub fn clear_decorations() {
-    for layer in [DIAGNOSTICS, INLAY, HIGHLIGHT] {
+    for layer in [DIAGNOSTICS, INLAY, HIGHLIGHT, crate::lens::LAYER] {
         decorations::clear_layer(layer);
     }
 }
@@ -311,7 +321,7 @@ fn step_diagnostic(lsp: &mut Lsp, forward: bool) {
 
 /// Locations (`Location`, `LocationLink`, or lists of them) as
 /// `path:line:column`, with the line's text when the file is the current one.
-fn locations(lsp: &Lsp, result: &Value) -> Vec<(String, String)> {
+pub(crate) fn locations(lsp: &Lsp, result: &Value) -> Vec<(String, String)> {
     let all: Vec<&Value> = match result {
         Value::Array(list) => list.iter().collect(),
         Value::Null => Vec::new(),
@@ -334,7 +344,7 @@ fn locations(lsp: &Lsp, result: &Value) -> Vec<(String, String)> {
 }
 
 /// Places in a list, grouped by file: Enter opens one.
-fn places_list(lsp: &mut Lsp, title: &str, places: Vec<(String, String)>) {
+pub(crate) fn places_list(lsp: &mut Lsp, title: &str, places: Vec<(String, String)>) {
     let mut items = vec![header(title)];
     let mut last_file = String::new();
     for (place, preview) in places {
@@ -825,7 +835,15 @@ pub fn request_inlay_hints(lsp: &mut Lsp) {
     server.request("textDocument/inlayHint", json!({"textDocument": {"uri": uri}, "range": range}), Pending::InlayHints(uri));
 }
 
+/// Draw the last inlay hints again.
+pub fn redraw_inlay_hints(lsp: &mut Lsp) {
+    if let Some((n, uri, result)) = lsp.ui.inlay.clone() {
+        inlay_hints(lsp, n, &uri, &result);
+    }
+}
+
 fn inlay_hints(lsp: &mut Lsp, n: usize, uri: &str, result: &Value) {
+    lsp.ui.inlay = Some((n, uri.to_string(), result.clone()));
     if !lsp.inlay_hints || text::uri(&lsp.root, &ed::get_buffer_name()) != uri {
         return;
     }
@@ -839,10 +857,12 @@ fn inlay_hints(lsp: &mut Lsp, n: usize, uri: &str, result: &Value) {
         .flatten()
         .filter_map(|d| d["range"]["start"]["line"].as_u64())
         .collect();
+    // So do lines with code lenses.
+    let lensed = crate::lens::lines(lsp, uri);
     let mut by_line: std::collections::BTreeMap<u64, Vec<String>> = Default::default();
     for hint in result.as_array().into_iter().flatten() {
         let line = hint["position"]["line"].as_u64().unwrap_or(0);
-        if busy.contains(&line) {
+        if busy.contains(&line) || lensed.contains(&line) {
             continue;
         }
         let label = match &hint["label"] {

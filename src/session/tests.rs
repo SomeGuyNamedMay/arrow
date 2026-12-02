@@ -287,13 +287,13 @@ fn prefix_shows_hint_and_unknown_key_cancels() {
     assert!(app.core.key_hint.is_none(), "gone with the next key");
     assert_eq!(text(&app), "abc\n");
 
-    // Space holds only the AI (Claude), the terminal, the file manager and
+    // Space holds only the AI (Claude), the terminal, the file manager, the code lens and
     // buffers; everything else is in the command menu.
     type_keys(&mut app, "<space>");
     let hint = app.core.key_hint.clone().unwrap();
     let mut keys: Vec<&str> = hint.entries.iter().map(|e| e.key.as_str()).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["I", "Y", "b", "e", "f", "i", "k", "n", "t", "y"]);
+    assert_eq!(keys, ["I", "Y", "b", "e", "f", "i", "k", "l", "n", "t", "y"]);
     assert!(hint.entries.iter().all(|e| !e.prefix), "no longer sequences under Space");
     type_keys(&mut app, "<esc>");
     assert!(app.core.key_hint.is_none());
@@ -1025,6 +1025,18 @@ fn keys_after_a_terminal_request_are_handed_back_to_the_window() {
     assert!(block_on(app.press_all(keys("hl"))).is_empty());
 }
 
+#[test]
+fn terminal_with_a_command_line_asks_the_window_to_run_it() {
+    // What code lenses' "Run" uses.
+    let mut app = app("");
+    run(&mut app, "terminal", "cargo test --lib");
+    assert_eq!(app.terminal_request, Some(TerminalRequest::Run("cargo test --lib".to_string())));
+    // Without one (or with only spaces) it just opens the terminal.
+    app.terminal_request = None;
+    run(&mut app, "terminal", "  ");
+    assert_eq!(app.terminal_request, Some(TerminalRequest::Focus));
+}
+
 // ----- Writing -----
 
 /// An empty directory for one test's files, inside the working directory (the
@@ -1203,6 +1215,17 @@ fn the_claude_panel_is_driven_from_the_keyboard() {
     assert_eq!(message(&app), "claude: nothing is waiting for you");
     type_keys(&mut app, "e");
     assert_eq!(message(&app), "claude: no edit is waiting");
+    // Auto mode is the default, and m switches to asking first and back.
+    let mode_line = |app: &App| {
+        let text = panel_text(&only_panel(app).1);
+        text.lines().find(|line| line.starts_with("Auto mode") || line.starts_with("Asking first")).unwrap().to_string()
+    };
+    assert!(mode_line(&app).starts_with("Auto mode"), "{}", mode_line(&app));
+    type_keys(&mut app, "m");
+    assert_eq!(message(&app), "claude: asking first");
+    assert!(mode_line(&app).starts_with("Asking first"), "{}", mode_line(&app));
+    type_keys(&mut app, "m");
+    assert_eq!(message(&app), "claude: auto mode");
     // Esc gives the editor the keys back; Space I hides and shows it.
     type_keys(&mut app, "<esc>");
     assert!(app.core.panels.focused_id().is_none());
@@ -1285,4 +1308,207 @@ fn rust_analyzer_works_through_the_lsp_plugin() {
     type_keys(&mut app, "<ret><esc>");
     let line = app.core.editor.editor().slice(0, app.core.editor.editor().len()).lines().nth(9).unwrap_or_default().to_string();
     assert!(line.contains("std::env::var_os"), "{line}");
+}
+
+// ----- New files -----
+
+#[test]
+fn new_file_creates_the_file_and_its_folders_and_opens_it() {
+    let dir = test_dir("new-file");
+    let path = format!("{dir}/deeper/still/notes.txt");
+    let mut app = app("");
+    run(&mut app, "new-file", &path);
+    // Written at once, folders and all, as one empty line, and opened saved.
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "\n");
+    assert_eq!(app.core.editor.editor().name(), path);
+    assert!(!modified(&app));
+
+    // An existing file is opened, never replaced.
+    type_keys(&mut app, "ihello<esc><c-s>");
+    run(&mut app, "close-buffer", "");
+    run(&mut app, "new-file", &path);
+    assert_eq!(text(&app), "hello\n");
+    assert!(message(&app).contains("already exists"), "{}", message(&app));
+
+    // Nothing outside the working directory.
+    run(&mut app, "new-file", "../outside.txt");
+    assert!(message(&app).contains("outside the working directory"), "{}", message(&app));
+    assert!(!std::path::Path::new("../outside.txt").exists());
+}
+
+#[test]
+fn new_file_asks_for_the_path_starting_in_the_current_folder() {
+    let dir = test_dir("new-file-asked");
+    let first = format!("{dir}/first.txt");
+    let mut app = app("");
+    run(&mut app, "new-file", &first);
+
+    // From the command menu it has no argument, so it asks in a box that
+    // starts with the current file's folder.
+    type_keys(&mut app, ":new-file<ret>");
+    let (panel, value) = app
+        .core
+        .panels
+        .iter()
+        .find_map(|p| match &p.content {
+            Content::Widgets(widgets) => widgets.iter().find_map(|w| match &w.kind {
+                WidgetKind::Input(input) => Some((p.id, input.value.clone())),
+                _ => None,
+            }),
+            _ => None,
+        })
+        .expect("a box for the path");
+    assert_eq!(value, format!("{dir}/"));
+
+    let second = format!("{dir}/second.txt");
+    ui(&mut app, panel, UiAction::Submitted(second.clone()));
+    assert!(std::path::Path::new(&second).exists());
+    assert_eq!(app.core.editor.editor().name(), second);
+    assert!(app.core.panels.iter().next().is_none(), "the box closes");
+}
+
+#[test]
+fn git_add_refuses_what_it_cant_stage_as_shown() {
+    let mut app = app("abc");
+    run(&mut app, "git-add", "");
+    assert_eq!(message(&app), "*scratch* isn't a file");
+    // Unsaved edits wouldn't be in what git stages, so it says to write first.
+    run(&mut app, "open-file", "Cargo.toml");
+    type_keys(&mut app, "ix<esc>");
+    run(&mut app, "git-add", "");
+    assert!(message(&app).contains("unsaved changes"), "{}", message(&app));
+}
+
+// ----- Code lens -----
+
+#[test]
+fn code_lens_shrinks_all_but_the_outline_and_the_cursor_line() {
+    let mut app = app("fn a() {\n    body\n}\n\nstruct B;\n");
+    // Each line's scale, 1.0 where nothing shrinks it.
+    let scales = |app: &App| {
+        let editor = app.core.editor.editor();
+        let looks = editor.decorations().line_looks(editor.rope());
+        (0..editor.line_count()).map(|n| looks.get(&n).map_or(1.0, |look| look.scale)).collect::<Vec<f32>>()
+    };
+    // No grammar here, so the outline is the lines that aren't indented or
+    // blank; the body and the blank line shrink. Space l, as Ctrl-e.
+    type_keys(&mut app, "<space>l");
+    assert_eq!(scales(&app), [1.0, 0.15, 1.0, 0.15, 1.0]);
+    assert!(message(&app).starts_with("code lens"), "{}", message(&app));
+    // The cursor's line is always full size.
+    type_keys(&mut app, "j");
+    assert_eq!(scales(&app), [1.0, 1.0, 1.0, 0.15, 1.0]);
+    // Edits keep it in step: a new indented line shrinks too.
+    type_keys(&mut app, "o    more<esc>");
+    assert_eq!(scales(&app), [1.0, 0.15, 1.0, 1.0, 0.15, 1.0]);
+    // Again to zoom back in.
+    type_keys(&mut app, "<c-e>");
+    assert!(scales(&app).iter().all(|&scale| scale == 1.0));
+    assert_eq!(message(&app), "code lens off");
+}
+
+// ----- Ast mode -----
+
+#[test]
+fn ast_mode_selects_syntax_nodes_with_hjkl() {
+    let mut app = app("let a = 1;\n{ let b = 2; let c = 3; }\n");
+    app.syntax = Some(Syntax::new(crate::syntax::fixture_languages()).unwrap());
+    app.core.editor.editor_mut().set_name("example.demo".into());
+    app.update_syntax();
+    app.core.editor.editor_mut().set_selection(Selection::point(4));
+    let mode = |app: &App| app.core.editor.editor().mode().to_string();
+
+    // v enters it, selecting the node under the cursor.
+    type_keys(&mut app, "v");
+    assert_eq!(mode(&app), "ast");
+    assert_eq!(selected(&app), "a");
+    // k out to the parent, l to the next sibling, j in to the first child.
+    type_keys(&mut app, "k");
+    assert_eq!(selected(&app), "let a = 1;");
+    type_keys(&mut app, "l");
+    assert_eq!(selected(&app), "{ let b = 2; let c = 3; }");
+    type_keys(&mut app, "j");
+    assert_eq!(selected(&app), "let b = 2;");
+    type_keys(&mut app, "l");
+    assert_eq!(selected(&app), "let c = 3;");
+    type_keys(&mut app, "l");
+    assert_eq!(selected(&app), "let c = 3;", "nothing after the last child: it stays");
+    type_keys(&mut app, "h");
+    assert_eq!(selected(&app), "let b = 2;");
+    // Esc leaves, keeping the node selected for normal mode's keys.
+    type_keys(&mut app, "<esc>");
+    assert_eq!(mode(&app), "normal");
+    assert_eq!(selected(&app), "let b = 2;");
+    // Normal mode's own keys don't walk the tree.
+    type_keys(&mut app, "l");
+    assert_eq!(selected(&app), " ");
+
+    // Without a grammar there's no tree, so it says so and stays in normal.
+    let mut plain = self::app("abc");
+    type_keys(&mut plain, "v");
+    assert_eq!(plain.core.editor.editor().mode(), "normal");
+    assert!(message(&plain).contains("no grammar"), "{}", message(&plain));
+}
+
+#[test]
+fn ast_mode_has_every_tree_sitter_selection() {
+    let text = "let a = 1;\n{ let b = 2; let c = 3; let e = 5; }\n# note\n{ let d = 4; }\n";
+    let mut app = app(text);
+    app.syntax = Some(Syntax::new(crate::syntax::fixture_languages()).unwrap());
+    app.core.editor.editor_mut().set_name("example.demo".into());
+    app.update_syntax();
+    // Every dot's text, in order.
+    let all = |app: &App| {
+        let editor = app.core.editor.editor();
+        editor.dots().iter().map(|d| editor.slice(d.start(), d.end() + 1)).collect::<Vec<_>>()
+    };
+    let at = |app: &mut App, index: usize| {
+        app.core.editor.editor_mut().set_dots(&[Selection::point(index)]);
+    };
+
+    // On `b`, then out to its binding.
+    at(&mut app, 17);
+    type_keys(&mut app, "vk");
+    assert_eq!(selected(&app), "let b = 2;");
+    // L grows over the next node beside it, H over the one before.
+    type_keys(&mut app, "L");
+    assert_eq!(selected(&app), "let b = 2; let c = 3;");
+    // gl and gh: the last and first of them, even from a grown selection.
+    type_keys(&mut app, "gl");
+    assert_eq!(selected(&app), "let e = 5;");
+    type_keys(&mut app, "H");
+    assert_eq!(all(&app), ["let c = 3; let e = 5;"]);
+    type_keys(&mut app, "gh");
+    assert_eq!(selected(&app), "let b = 2;");
+    // S: a dot on every sibling.
+    type_keys(&mut app, "S");
+    assert_eq!(all(&app), ["let b = 2;", "let c = 3;", "let e = 5;"]);
+
+    // gk: the top-level item, then J: a dot on each of its children.
+    at(&mut app, 17);
+    type_keys(&mut app, "gk");
+    assert_eq!(selected(&app), "{ let b = 2; let c = 3; let e = 5; }");
+    type_keys(&mut app, "J");
+    assert_eq!(all(&app), ["let b = 2;", "let c = 3;", "let e = 5;"]);
+
+    // Text objects, from textobjects.scm: i and a then a letter.
+    at(&mut app, 28);
+    type_keys(&mut app, "ia");
+    assert_eq!(selected(&app), "c");
+    type_keys(&mut app, "aa");
+    assert_eq!(selected(&app), "let c = 3;");
+    type_keys(&mut app, "af");
+    assert_eq!(selected(&app), "{ let b = 2; let c = 3; let e = 5; }");
+    // ] and [ then a letter: the next and previous whole one.
+    type_keys(&mut app, "]f");
+    assert_eq!(selected(&app), "{ let d = 4; }");
+    type_keys(&mut app, "[f");
+    assert_eq!(selected(&app), "{ let b = 2; let c = 3; let e = 5; }");
+    type_keys(&mut app, "]c");
+    assert_eq!(selected(&app), "# note");
+    type_keys(&mut app, "iT");
+    assert!(message(&app).starts_with("no test.inside here"), "{}", message(&app));
+    type_keys(&mut app, "iz");
+    assert!(message(&app).starts_with("text objects: f function"), "{}", message(&app));
+    assert_eq!(app.core.editor.editor().mode(), "ast", "all without leaving ast mode");
 }

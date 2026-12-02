@@ -31,16 +31,20 @@ const APP_COMMANDS: &[(&str, &str)] = &[
     ("write", "Save the buffer to its file (or to the path given)"),
     ("reload", "Read the buffer's file again (`reload !` throws away unsaved changes)"),
     ("reload-all", "Read again every open file without unsaved changes, if it changed on disk"),
-    ("terminal", "Show the terminal and type into it"),
+    ("terminal", "Show the terminal and type into it (or run the command line given)"),
     ("terminal-toggle", "Show or hide the terminal"),
 ];
 
 /// What the window should do with the terminal, which it owns. Set by the
 /// `terminal` commands, and taken by the window when the session comes back.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TerminalRequest {
     /// Show it (starting a shell if there isn't one) and give it the keys.
     Focus,
+    /// Show it and type this command line into the shell, then Enter. The
+    /// keys stay with the editor. It's `terminal` with an argument (a code
+    /// lens's "Run", say).
+    Run(String),
     /// Hide it if it's showing, otherwise show and focus it.
     Toggle,
 }
@@ -407,7 +411,12 @@ impl Session {
         match name {
             "quit" => self.quit = true,
             "panel-focus" => self.core.panels.cycle_focus(),
-            "terminal" => self.terminal_request = Some(TerminalRequest::Focus),
+            "terminal" => {
+                self.terminal_request = Some(match arg.filter(|line| !line.trim().is_empty()) {
+                    Some(line) => TerminalRequest::Run(line),
+                    None => TerminalRequest::Focus,
+                })
+            }
             "terminal-toggle" => self.terminal_request = Some(TerminalRequest::Toggle),
             "write" => {
                 let editor = self.core.editor.editor_mut();

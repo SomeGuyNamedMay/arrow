@@ -37,12 +37,20 @@ pub fn content(state: &State) -> PanelContent {
         "Claude Code starts with your first message."
     };
     widgets.push(text("doing", None, vec![muted(doing)]));
+    // Which mode, said plainly, since it decides whether edits wait.
+    let mode = if state.auto {
+        vec![bold("Auto mode", Role::Accent), muted("  edits are saved without asking; Claude Code decides which tools are safe")]
+    } else {
+        vec![bold("Asking first", Role::Accent), muted("  every edit and tool use waits for y or n")]
+    };
+    widgets.push(text("mode", None, mode));
     let mut keys = vec![("Ctrl-Enter", "send"), ("Esc", "leave the box"), ("i", "type")];
     if state.busy {
         keys.push(("c", "stop"));
     } else if state.last_prompt.is_some() {
         keys.push(("r", "resend"));
     }
+    keys.push(("m", if state.auto { "ask first" } else { "auto mode" }));
     keys.extend([("N", "new chat"), ("q", "close")]);
     widgets.push(text("keys", None, key_hints(&keys)));
 

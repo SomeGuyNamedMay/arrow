@@ -88,6 +88,8 @@ const BUNDLED: &[(&str, &[u8], bool, &[&str])] = &[
     ("claude", include_bytes!(concat!(env!("OUT_DIR"), "/claude.wasm")), false, &["claude", "arrow"]),
     // Language servers; others are allowed by the config plugin.
     ("lsp", include_bytes!(concat!(env!("OUT_DIR"), "/lsp.wasm")), false, &["rust-analyzer"]),
+    // The code lens view (Lapce's zoomed-out outline), all decorations.
+    ("lens", include_bytes!(concat!(env!("OUT_DIR"), "/lens.wasm")), false, &[]),
 ];
 
 /// What a plugin may reach outside its sandbox. By default, nothing but

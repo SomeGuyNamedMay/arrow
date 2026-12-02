@@ -37,4 +37,26 @@ interface syntax {
     /// brought up to date; the host does that before every event, so ask from
     /// an event (`buffer-changed`, say) rather than straight after an edit.
     captures: func(query: query, start: u32, end: u32) -> result<list<capture>, string>;
+
+    /// A named node of the tree (one the grammar gives a name, so not
+    /// punctuation like `(` or `;`).
+    record node {
+        /// Characters `start..end`, end exclusive.
+        start: u32,
+        end: u32,
+        /// The grammar's name for it: `function_item`, `identifier`…
+        kind: string,
+    }
+
+    /// The smallest named node that covers characters `start..end` (end
+    /// exclusive). With `bigger`, the smallest that's bigger than
+    /// `start..end`, for growing a selection to the next node out. Nothing
+    /// if the buffer has no tree, or nothing bigger covers it. Errors as
+    /// `captures` does.
+    node-covering: func(start: u32, end: u32, bigger: bool) -> result<option<node>, string>;
+
+    /// The named children of the smallest named node covering `start..end`,
+    /// in order. Asking a few nodes at a time like this, rather than walking
+    /// the tree across the boundary, keeps it cheap.
+    node-children: func(start: u32, end: u32) -> result<list<node>, string>;
 }

@@ -11,9 +11,16 @@
 //! `:close-buffer`) closes the current one, unless it has unsaved changes:
 //! `:write` it first (the host's command, `<c-s>`), or `:discard-buffer`.
 //!
+//! `:new-file` asks for a path (starting in the current file's folder), opens
+//! an empty buffer for it, and writes it, so the file exists straight away.
+//! Folders it needs are made too. Given the path as its argument, it doesn't
+//! ask.
+//!
 //! The host gives this plugin, and only this one, a read-only view of the working
-//! directory as ".", so ordinary `std::fs` calls work here.
+//! directory as ".", so ordinary `std::fs` calls work here. Writing is the
+//! host's: new files are created through its `write` command.
 
+use std::cell::Cell;
 use std::fs;
 
 wit_bindgen::generate!({
@@ -22,13 +29,25 @@ wit_bindgen::generate!({
 });
 
 use arrow::plugin::editor as ed;
+use arrow::plugin::panels;
 use arrow::plugin::registry as reg;
-use arrow::plugin::types::{BufferInfo, Selection, TreeMenu, TreeNode};
+use arrow::plugin::types::{
+    BufferInfo, InputSpec, PanelContent, PanelSpec, Placement, Role, Selection, StyledSpan, TextBlock, TextSize,
+    TreeMenu, TreeNode, UiAction, Widget, WidgetKind,
+};
 use arrow::plugin::ui;
 
 /// Value of the file manager's "open buffers" branch. File paths are relative,
 /// so no file's value starts with "/".
 const BUFFERS: &str = "/buffers";
+
+/// The box `new-file` asks for the path in.
+const PATH_INPUT: &str = "path";
+
+thread_local! {
+    /// The panel asking for a new file's path, while it's open.
+    static ASKING: Cell<Option<u32>> = const { Cell::new(None) };
+}
 
 struct Files;
 
@@ -64,6 +83,11 @@ impl Guest for Files {
         reg::register_command(
             "discard-buffer",
             "Close the current buffer, throwing away unsaved changes",
+            false,
+        );
+        reg::register_command(
+            "new-file",
+            "Create a file (asks for its path, or takes it as the argument) and open it",
             false,
         );
         let bindings = [
@@ -106,11 +130,30 @@ impl Guest for Files {
             ("switch-buffer", Some(id)) => switch(&id),
             ("close-buffer", _) => close(false),
             ("discard-buffer", _) => close(true),
+            ("new-file", Some(path)) => create(&path),
+            ("new-file", None) => ask_for_path(),
             _ => ed::message(&format!("files: `{name}` needs an argument")),
         }
     }
 
-    fn on_event(_event: Event) {}
+    /// Only the path box's events come here (they go to the panel's owner).
+    fn on_event(event: Event) {
+        let Event::Ui(ui) = event else {
+            return;
+        };
+        if ASKING.get() != Some(ui.panel) {
+            return;
+        }
+        match ui.action {
+            UiAction::Submitted(path) => {
+                panels::close_panel(ui.panel);
+                ASKING.set(None);
+                create(path.trim());
+            }
+            UiAction::Closed => ASKING.set(None),
+            _ => {}
+        }
+    }
 }
 
 export!(Files);
@@ -261,6 +304,71 @@ fn open(target: &str) {
     if let Some((line, column)) = place {
         go_to(line, column);
     }
+}
+
+// ----- New files -----
+
+/// Ask for the new file's path in a one-line box under the editor, starting
+/// in the current file's folder.
+fn ask_for_path() {
+    let current = ed::get_buffer_name();
+    let folder = match current.rsplit_once('/') {
+        Some((folder, _)) if !current.starts_with('*') => format!("{folder}/"),
+        _ => String::new(),
+    };
+    let prompt = StyledSpan {
+        text: "New file's path, from the working directory (Enter creates it; Esc then q cancels)".to_string(),
+        role: Role::Muted,
+        bold: false,
+        italic: false,
+        monospace: false,
+        strikethrough: false,
+        link: None,
+    };
+    let content = PanelContent::Widgets(vec![
+        Widget {
+            id: "prompt".to_string(),
+            parent: None,
+            kind: WidgetKind::Text(TextBlock { spans: vec![prompt], size: TextSize::Normal }),
+        },
+        Widget {
+            id: PATH_INPUT.to_string(),
+            parent: None,
+            kind: WidgetKind::Input(InputSpec { placeholder: "src/new_file.rs".to_string(), value: folder }),
+        },
+    ]);
+    // Asking again reuses the open box.
+    let panel = match ASKING.get() {
+        Some(panel) if panels::set_panel_content(panel, &content) => panel,
+        _ => {
+            let spec = PanelSpec { title: "new file".to_string(), placement: Placement::Bottom, size: 15, mode: None };
+            panels::open_panel(&spec, &content)
+        }
+    };
+    ASKING.set(Some(panel));
+    panels::focus_input(panel, PATH_INPUT);
+}
+
+/// Create the file at `path` (relative to the working directory) and open it.
+/// An existing file is just opened, never replaced.
+fn create(path: &str) {
+    let path = path.trim_start_matches("./");
+    if path.is_empty() || path.ends_with('/') {
+        return ed::message("new-file: give a file name, not just a folder");
+    }
+    // The host refuses to write these anyway; saying so here is clearer.
+    if path.starts_with('/') || path.contains(':') || path.split(['/', '\\']).any(|part| part == "..") {
+        return ed::message(&format!("new-file: {path} is outside the working directory"));
+    }
+    if fs::metadata(path).is_ok() {
+        open(path);
+        return ed::message(&format!("{path} already exists; opened it"));
+    }
+    // Buffers end with a newline, so the new file starts as one empty line.
+    ed::open_buffer(path, "\n");
+    // Writing is the host's job: its `write` makes the file (and any folders),
+    // after this call returns.
+    ed::run_command("write", None);
 }
 
 /// `src/main.rs:12:5` is the file `src/main.rs` at line 12, column 5 (both

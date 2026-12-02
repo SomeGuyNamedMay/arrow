@@ -1,7 +1,8 @@
 //! Language servers in Arrow, built from Arrow's own parts: diagnostics are
 //! decorations, completion and code actions are menus, references and the
 //! diagnostics list are key-driven lists, hover is a panel, signature help is
-//! a status bar segment, inlay hints are text after the line.
+//! a status bar segment, inlay hints are text after the line, code lenses
+//! are gutter signs and text after the line, run from a menu.
 //!
 //! rust-analyzer is set up by default. The config plugin can change or add
 //! servers with `lsp-configure` and some JSON (merged with what's there;
@@ -32,12 +33,15 @@
 //! | `lsp-diagnostics` | every diagnostic, in a list |
 //! | `lsp-next-diagnostic` / `lsp-previous-diagnostic` | next / previous diagnostic |
 //! | `lsp-inlay-hints` | inlay hints on or off |
+//! | `lsp-code-lens` | run a code lens (Run, Run Test, implementations) |
+//! | `lsp-code-lens-toggle` | code lenses shown or not |
 //! | `lsp-restart` | restart the servers |
 //!
 //! and `Ctrl-n` in insert mode completes. Signature help shows in the status
 //! bar while typing a call's arguments.
 
 mod features;
+mod lens;
 #[path = "../../markdown/src/render.rs"]
 mod render;
 mod server;
@@ -73,12 +77,14 @@ pub(crate) struct Lsp {
     /// Diagnostics by document URI, as the server sent them.
     pub diagnostics: HashMap<String, Vec<Value>>,
     pub inlay_hints: bool,
+    pub code_lens: bool,
     pub auto_complete: bool,
     /// The buffer last synced, to notice switches.
     buffer: Option<u32>,
     /// Buffers open last time we looked, by id: their URI.
     known: HashMap<u32, String>,
     pub ui: features::Ui,
+    pub lens: lens::State,
 }
 
 thread_local! {
@@ -89,10 +95,12 @@ thread_local! {
         root: String::new(),
         diagnostics: HashMap::new(),
         inlay_hints: true,
+        code_lens: true,
         auto_complete: false,
         buffer: None,
         known: HashMap::new(),
         ui: features::Ui::default(),
+        lens: lens::State::default(),
     });
 }
 
@@ -114,6 +122,8 @@ const COMMANDS: &[(&str, &str)] = &[
     ("lsp-next-diagnostic", "Go to the next diagnostic in this file"),
     ("lsp-previous-diagnostic", "Go to the previous diagnostic in this file"),
     ("lsp-inlay-hints", "Show inlay hints (types, parameter names) or not"),
+    ("lsp-code-lens", "Run a code lens (Run, Run Test, implementations) on the cursor's line"),
+    ("lsp-code-lens-toggle", "Show code lenses or not"),
     ("lsp-restart", "Restart the language servers"),
 ];
 
@@ -129,6 +139,7 @@ impl Guest for Plugin {
             ("lsp-complete-apply", "Insert a completion (from the completion menu)"),
             ("lsp-code-action-apply", "Apply a code action (from the code actions menu)"),
             ("lsp-symbol-goto", "Go to a symbol (from the symbols menu)"),
+            ("lsp-code-lens-run", "Run a code lens (from the code lens menu)"),
             ("lsp-configure", "Change or add language servers, as JSON (for the config plugin)"),
         ];
         for (command, description) in others {
@@ -156,6 +167,11 @@ impl Guest for Plugin {
                     lsp.inlay_hints = !lsp.inlay_hints;
                     features::request_inlay_hints(lsp);
                     ed::message(if lsp.inlay_hints { "inlay hints on" } else { "inlay hints off" });
+                }
+                "lsp-code-lens-toggle" => {
+                    lsp.code_lens = !lsp.code_lens;
+                    lens::request(lsp);
+                    ed::message(if lsp.code_lens { "code lenses on" } else { "code lenses off" });
                 }
                 _ => features::command(lsp, &name, &arg),
             }
@@ -198,7 +214,11 @@ impl Guest for Plugin {
                         sync(lsp);
                         reg::set_timer("inlay", 400);
                     }
-                    "inlay" => features::request_inlay_hints(lsp),
+                    "inlay" => {
+                        features::request_inlay_hints(lsp);
+                        lens::request(lsp);
+                    }
+                    "lens" => lens::show(lsp),
                     "highlight" => features::request_highlights(lsp),
                     "signature" => features::request_signature(lsp),
                     "complete" => features::command(lsp, "lsp-complete", ""),
@@ -243,6 +263,7 @@ fn configure(lsp: &mut Lsp, json: &str) {
         match name.as_str() {
             // Options rather than servers.
             "inlay_hints" => lsp.inlay_hints = value.as_bool().unwrap_or(true),
+            "code_lens" => lsp.code_lens = value.as_bool().unwrap_or(true),
             "auto_complete" => lsp.auto_complete = value.as_bool().unwrap_or(false),
             _ if value.is_null() => {
                 lsp.configs.remove(&name);
@@ -262,6 +283,7 @@ fn restart(lsp: &mut Lsp) {
         arrow::plugin::process::kill(server.process);
     }
     lsp.diagnostics.clear();
+    lens::forget(lsp);
     lsp.buffer = None;
     features::clear_decorations();
     sync(lsp);
@@ -380,7 +402,11 @@ fn handle(lsp: &mut Lsp, n: usize, message: Value) {
                 }
                 "window/workDoneProgress/create" | "client/registerCapability" | "client/unregisterCapability"
                 | "window/showMessageRequest" | "workspace/semanticTokens/refresh" | "workspace/inlayHint/refresh"
-                | "workspace/codeLens/refresh" | "workspace/diagnostic/refresh" => server.reply(id, Value::Null),
+                | "workspace/diagnostic/refresh" => server.reply(id, Value::Null),
+                "workspace/codeLens/refresh" => {
+                    server.reply(id, Value::Null);
+                    reg::set_timer("inlay", 100);
+                }
                 _ => server.reply_error(id, "not supported by Arrow"),
             }
         }

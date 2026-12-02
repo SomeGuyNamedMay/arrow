@@ -503,6 +503,24 @@ impl host_syntax::Host for HostState {
         Some(self.core().editor.syntax_tree()?.language.clone())
     }
 
+    fn node_covering(&mut self, start: u32, end: u32, bigger: bool) -> Result<Option<host_syntax::Node>, String> {
+        let core = self.core();
+        let Some(tree) = current_tree(&core.editor)? else {
+            return Ok(None);
+        };
+        let rope = core.editor.editor().rope();
+        Ok(tree.node_covering(rope, start as usize..end as usize, bigger).map(wit_node))
+    }
+
+    fn node_children(&mut self, start: u32, end: u32) -> Result<Vec<host_syntax::Node>, String> {
+        let core = self.core();
+        let Some(tree) = current_tree(&core.editor)? else {
+            return Ok(Vec::new());
+        };
+        let rope = core.editor.editor().rope();
+        Ok(tree.node_children(rope, start as usize..end as usize).into_iter().map(wit_node).collect())
+    }
+
     fn captures(
         &mut self,
         query: host_syntax::Query,
@@ -510,13 +528,10 @@ impl host_syntax::Host for HostState {
         end: u32,
     ) -> Result<Vec<host_syntax::Capture>, String> {
         let core = self.core();
-        let Some(tree) = core.editor.syntax_tree() else {
+        let Some(tree) = current_tree(&core.editor)? else {
             return Ok(Vec::new());
         };
         let editor = core.editor.editor();
-        if tree.revision != editor.revision() {
-            return Err("the syntax tree is behind the text: ask from an event, after the host reparses".to_string());
-        }
         let source = match &query {
             host_syntax::Query::File(name) => crate::syntax::QuerySource::File(name),
             host_syntax::Query::Text(text) => crate::syntax::QuerySource::Text(text),
@@ -532,6 +547,22 @@ impl host_syntax::Host for HostState {
             })
             .collect())
     }
+}
+
+/// The current buffer's syntax tree, if it has one. An error if the text has
+/// moved on since it was parsed, so no answer is about the wrong text.
+fn current_tree(editor: &crate::components::text_editor::TextEditor) -> Result<Option<&crate::syntax::SyntaxTree>, String> {
+    let Some(tree) = editor.syntax_tree() else {
+        return Ok(None);
+    };
+    if tree.revision != editor.editor().revision() {
+        return Err("the syntax tree is behind the text: ask from an event, after the host reparses".to_string());
+    }
+    Ok(Some(tree))
+}
+
+fn wit_node(node: crate::syntax::NodeSpan) -> host_syntax::Node {
+    host_syntax::Node { start: node.start as u32, end: node.end as u32, kind: node.kind }
 }
 
 impl host_themes::Host for HostState {

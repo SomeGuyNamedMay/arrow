@@ -82,7 +82,7 @@ pub struct LineText {
 pub struct LineStyle {
     /// A character on the line; the style moves with it.
     pub at: usize,
-    /// Percent of the normal size, 50 to 300.
+    /// Percent of the normal size, 10 to 300.
     pub scale: u16,
     pub code_background: bool,
     /// Before the line number, cut to two characters.
@@ -129,12 +129,14 @@ pub struct Decorations {
 
 impl Decorations {
     /// Replace layer `name` of plugin `owner`. Ranges past `len` (the text's
-    /// length) or empty are dropped; scales are kept to 50–300%.
+    /// length) or empty are dropped; scales are kept to 10–300%.
     pub fn set(&mut self, owner: usize, name: &str, mut decorations: Vec<Decoration>, mut lines: Vec<LineStyle>, len: usize) {
         decorations.retain(|d| d.start < d.end && d.end <= len);
         lines.retain(|l| l.at < len.max(1));
         for line in &mut lines {
-            line.scale = line.scale.clamp(50, 300);
+            // As small as the code lens view's slivers (the view's
+            // `MIN_SCALE`), as big as a large heading.
+            line.scale = line.scale.clamp(10, 300);
             if let Some(sign) = &mut line.sign {
                 sign.text = sign.text.chars().take(2).collect();
             }
@@ -223,10 +225,15 @@ impl Decorations {
             if line.at >= rope.len_chars().max(1) {
                 continue;
             }
-            let look = looks.entry(rope.char_to_line(line.at.min(rope.len_chars()))).or_default();
-            // The biggest scale on a line wins.
+            let number = rope.char_to_line(line.at.min(rope.len_chars()));
+            let first = !looks.contains_key(&number);
+            let look = looks.entry(number).or_default();
+            // The biggest scale on a line wins, whatever order the layers
+            // are in: the first style sets it, later ones only raise it. (A
+            // style at 100% beats a smaller one, as the code lens view's
+            // full-size cursor line needs.)
             let scale = f32::from(line.scale) / 100.0;
-            if (look.scale - 1.0).abs() < f32::EPSILON || scale > look.scale {
+            if first || scale > look.scale {
                 look.scale = scale;
             }
             look.code_background |= line.code_background;
@@ -306,10 +313,11 @@ mod tests {
             sign: None,
             after: None,
         };
-        decorations.set(1, "a", Vec::new(), vec![style(0, 150), style(6, 400)], rope.len_chars());
+        decorations.set(1, "a", Vec::new(), vec![style(0, 150), style(6, 400), style(4, 100), style(4, 5)], rope.len_chars());
         let looks = decorations.line_looks(&rope);
         assert_eq!(looks[&0].scale, 1.5);
         assert_eq!(looks[&2].scale, 3.0, "kept to 300%");
+        assert_eq!(looks[&1].scale, 1.0, "100% set first still beats a smaller one (kept to 10%)");
         // A new line typed above moves them down.
         decorations.shift(0, 0, 2);
         let rope = Rope::from_str("x\n# a\nb\nc\n");

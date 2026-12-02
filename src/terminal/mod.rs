@@ -171,6 +171,13 @@ impl Terminal {
         }
     }
 
+    /// Type a command line into the shell and press Enter.
+    pub fn type_line(&mut self, line: &str) {
+        self.parser.screen_mut().set_scrollback(0);
+        let line = line.replace(['\r', '\n'], " ");
+        self.send(format!("{line}\r").as_bytes());
+    }
+
     fn send(&mut self, bytes: &[u8]) {
         // A shell that has gone away can't be written to; it's reported as
         // exited separately.

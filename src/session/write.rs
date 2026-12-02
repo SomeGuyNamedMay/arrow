@@ -7,6 +7,7 @@
 //!
 //! The text goes to a temporary file next to the target, which then replaces
 //! it, so a failed or interrupted write never leaves half a file behind.
+//! Folders the target needs are made first, so writing creates new files.
 //!
 //! Reading a file again (`reload`) is the host's too, so that a buffer can
 //! be marked as matching its file afterwards: git checking out a branch, or
@@ -73,6 +74,12 @@ fn writable_path(name: &str) -> Result<PathBuf, String> {
 }
 
 fn write_atomically(target: &Path, editor: &Editor) -> std::io::Result<()> {
+    // A new file can be in a folder that doesn't exist yet (`:new-file
+    // src/new/mod.rs`). The path was checked to be inside the working
+    // directory, so so are the folders made for it.
+    if let Some(parent) = target.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
     let file_name = target.file_name().unwrap_or_default().to_string_lossy();
     let temporary = target.with_file_name(format!(".{file_name}.arrow-write"));
     let result = (|| {

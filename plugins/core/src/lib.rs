@@ -36,6 +36,7 @@ wit_bindgen::generate!({
 
 use arrow::plugin::editor as ed;
 use arrow::plugin::registry as reg;
+use arrow::plugin::syntax;
 use arrow::plugin::types::{Menu, MenuItem, Selection};
 use arrow::plugin::ui;
 
@@ -49,11 +50,13 @@ impl Guest for Core {
         remember_state();
         reg::define_mode("normal", None);
         reg::define_mode("insert", Some("insert-char"));
+        // Selecting syntax tree nodes happens here, and only here.
+        reg::define_mode("ast", None);
 
         for command in COMMANDS {
             reg::register_command(command.name, command.description, command.takes_char);
         }
-        for (mode, bindings) in [("normal", NORMAL_BINDINGS), ("insert", INSERT_BINDINGS)] {
+        for (mode, bindings) in [("normal", NORMAL_BINDINGS), ("insert", INSERT_BINDINGS), ("ast", AST_BINDINGS)] {
             for (keys, command) in bindings {
                 if let Err(error) = reg::bind_key(mode, keys, command) {
                     ed::message(&format!("core: {error}"));
@@ -62,6 +65,7 @@ impl Guest for Core {
         }
         let _ = reg::name_prefix("normal", "g", "goto");
         let _ = reg::name_prefix("normal", "G", "extend to");
+        let _ = reg::name_prefix("ast", "g", "go to node");
     }
 
     fn run_command(name: String, arg: Option<String>) {
@@ -439,6 +443,50 @@ const COMMANDS: &[Command] = &[
     }),
     Command::each("indent", "Indent the lines under each dot", |_| indent(true)),
     Command::each("dedent", "Dedent the lines under each dot", |_| indent(false)),
+    // Syntax tree nodes, in ast mode
+    Command::once("ast-mode", "Select syntax tree nodes: h j k l move between them, Esc keeps the selection", |_| {
+        enter_ast_mode()
+    }),
+    Command::once("ast-done", "Leave ast mode, keeping the selected nodes", |_| {
+        let _ = ed::set_mode("normal");
+    }),
+    Command::each("ast-parent", "Grow each dot to the syntax node around it", |_| ast_step(AstStep::Parent)),
+    Command::each("ast-child", "Shrink each dot to the first syntax node inside it", |_| ast_step(AstStep::Child)),
+    Command::each("ast-next", "Move each dot to the next syntax node beside it", |_| ast_step(AstStep::Next)),
+    Command::each("ast-previous", "Move each dot to the syntax node before it", |_| ast_step(AstStep::Previous)),
+    Command::each("ast-extend-next", "Grow each dot over the next syntax node beside it", |_| ast_extend(true)),
+    Command::each("ast-extend-previous", "Grow each dot over the syntax node before it", |_| ast_extend(false)),
+    Command::each("ast-first-sibling", "Move each dot to the first syntax node beside it", |_| {
+        ast_step(AstStep::FirstSibling)
+    }),
+    Command::each("ast-last-sibling", "Move each dot to the last syntax node beside it", |_| {
+        ast_step(AstStep::LastSibling)
+    }),
+    Command::each("ast-top-level", "Grow each dot to the top-level item it's in", |_| ast_step(AstStep::TopLevel)),
+    Command::once("ast-select-children", "A dot on each syntax node inside each dot's node", |_| {
+        ast_spread(AstSpread::Children)
+    }),
+    Command::once("ast-select-siblings", "A dot on each syntax node beside each dot's node", |_| {
+        ast_spread(AstSpread::Siblings)
+    }),
+    Command::each("ast-inside", "Select inside a text object: f function, t type, a argument, c comment, T test", |arg| {
+        select_object(arg, ObjectPart::Inside)
+    })
+    .takes_char(),
+    Command::each("ast-around", "Select a whole text object: f function, t type, a argument, c comment, T test", |arg| {
+        select_object(arg, ObjectPart::Around)
+    })
+    .takes_char(),
+    Command::each("ast-next-object", "Go to the next text object: f function, t type, a argument, c comment, T test", |arg| {
+        select_object(arg, ObjectPart::Next)
+    })
+    .takes_char(),
+    Command::each(
+        "ast-previous-object",
+        "Go to the previous text object: f function, t type, a argument, c comment, T test",
+        |arg| select_object(arg, ObjectPart::Previous),
+    )
+    .takes_char(),
     Command::once("undo", "Undo the last change", |_| {
         if !step_history(true) {
             ed::message("nothing left to undo");
@@ -543,6 +591,49 @@ const NORMAL_BINDINGS: &[(&str, &str)] = &[
     ("<a-t>", "terminal-toggle"),
     ("<space>t", "terminal"),
     ("<c-w>", "panel-focus"),
+    // Syntax tree nodes are selected in ast mode.
+    ("v", "ast-mode"),
+];
+
+/// Ast mode: the tree in place of lines and characters. h j k l move as the
+/// tree is drawn: k out to the parent, j in to the first child, h and l to
+/// the siblings either side. The rest act on what's selected, as in normal
+/// mode, without leaving.
+const AST_BINDINGS: &[(&str, &str)] = &[
+    ("k", "ast-parent"),
+    ("j", "ast-child"),
+    ("h", "ast-previous"),
+    ("l", "ast-next"),
+    ("<up>", "ast-parent"),
+    ("<down>", "ast-child"),
+    ("<left>", "ast-previous"),
+    ("<right>", "ast-next"),
+    // Uppercase grows the selection, as in normal mode.
+    ("H", "ast-extend-previous"),
+    ("L", "ast-extend-next"),
+    ("<s-left>", "ast-extend-previous"),
+    ("<s-right>", "ast-extend-next"),
+    // A dot per node: every child, every sibling.
+    ("J", "ast-select-children"),
+    ("S", "ast-select-siblings"),
+    ("gh", "ast-first-sibling"),
+    ("gl", "ast-last-sibling"),
+    ("gk", "ast-top-level"),
+    // Text objects, from queries/<language>/textobjects.scm: then a letter.
+    ("i", "ast-inside"),
+    ("a", "ast-around"),
+    ("]", "ast-next-object"),
+    ("[", "ast-previous-object"),
+    ("<esc>", "ast-done"),
+    ("v", "ast-done"),
+    ("d", "delete-selection"),
+    ("y", "yank"),
+    ("s", "change-selection"),
+    ("p", "paste-after"),
+    ("R", "replace-with-yank"),
+    ("u", "undo"),
+    ("U", "redo"),
+    (":", "command-menu"),
 ];
 
 const INSERT_BINDINGS: &[(&str, &str)] = &[
@@ -1123,6 +1214,217 @@ fn select_word(motion: Motion, big: bool, extend: bool) {
         } else {
             set_dot(anchor, cursor);
         }
+    }
+}
+
+// ----- Ast mode: selecting syntax tree nodes -----
+
+/// Where an ast mode key moves a dot.
+#[derive(Clone, Copy)]
+enum AstStep {
+    /// The node the dot is in (entering ast mode).
+    Here,
+    Parent,
+    Child,
+    Next,
+    Previous,
+    FirstSibling,
+    LastSibling,
+    /// The outermost node but the whole file: the item it's in.
+    TopLevel,
+}
+
+/// Enter ast mode, selecting the node under each dot. A buffer without a
+/// syntax tree (no grammar for its language) stays in normal mode.
+fn enter_ast_mode() {
+    if syntax::language().is_none() {
+        ed::message("ast mode needs a syntax tree, and this buffer has no grammar");
+        return;
+    }
+    let _ = ed::set_mode("ast");
+    for index in 0..dot_count() {
+        DOT.set(index);
+        ast_step(AstStep::Here);
+    }
+}
+
+/// Move the current dot to a node, as `step` says. Where there's nowhere to
+/// go (the root's parent, a leaf's child, the last sibling's next), the dot
+/// stays as it is.
+fn ast_step(step: AstStep) {
+    // Dots are inclusive; the host's ranges aren't.
+    let (start, end) = (dot_start(), dot_end() + 1);
+    let node = match step {
+        AstStep::Here => syntax::node_covering(start, end, false),
+        AstStep::Parent => syntax::node_covering(start, end, true),
+        AstStep::Child => syntax::node_children(start, end).map(|children| children.into_iter().next()),
+        AstStep::Next => siblings(start, end).map(|nodes| nodes.into_iter().find(|n| n.start >= end)),
+        AstStep::Previous => siblings(start, end).map(|nodes| nodes.into_iter().rev().find(|n| n.end <= start)),
+        AstStep::FirstSibling => siblings(start, end).map(|nodes| nodes.into_iter().next()),
+        AstStep::LastSibling => siblings(start, end).map(|nodes| nodes.into_iter().last()),
+        AstStep::TopLevel => top_level(start, end),
+    };
+    match node {
+        Ok(Some(node)) => select_node(&node),
+        Ok(None) => {}
+        Err(error) => ed::message(&format!("ast mode: {error}")),
+    }
+}
+
+/// Select a node with the current dot, if it has any text.
+fn select_node(node: &syntax::Node) {
+    if node.end > node.start {
+        set_dot(node.start, node.end - 1);
+    }
+}
+
+/// Grow the current dot over the next node beside it (or, with `next`
+/// false, the one before it), keeping its other end where it is.
+fn ast_extend(next: bool) {
+    let (start, end) = (dot_start(), dot_end() + 1);
+    match siblings(start, end) {
+        Ok(nodes) if next => {
+            if let Some(node) = nodes.into_iter().find(|n| n.start >= end && n.end > n.start) {
+                set_dot(start, node.end - 1);
+            }
+        }
+        Ok(nodes) => {
+            if let Some(node) = nodes.into_iter().rev().find(|n| n.end <= start && n.end > n.start) {
+                set_dot(end - 1, node.start);
+            }
+        }
+        Err(error) => ed::message(&format!("ast mode: {error}")),
+    }
+}
+
+/// The nodes at the same level as what `start..end` selects, itself
+/// included, in order. That's the parent's children for a selected node,
+/// and for a selection grown over several (`L`), the children of the node
+/// they're all in.
+fn siblings(start: u32, end: u32) -> Result<Vec<syntax::Node>, String> {
+    let Some(covering) = syntax::node_covering(start, end, false)? else {
+        return Ok(Vec::new());
+    };
+    let exactly_one = covering.start == start && covering.end == end;
+    let parent = if exactly_one { syntax::node_covering(start, end, true)? } else { Some(covering) };
+    match parent {
+        Some(parent) => syntax::node_children(parent.start, parent.end),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// The node `start..end` is in whose parent is the whole file: the
+/// function or type around the cursor, say.
+fn top_level(start: u32, end: u32) -> Result<Option<syntax::Node>, String> {
+    let Some(mut node) = syntax::node_covering(start, end, false)? else {
+        return Ok(None);
+    };
+    // A tree is rarely deeper than this; the cap only guards the loop.
+    for _ in 0..1000 {
+        match syntax::node_covering(node.start, node.end, true)? {
+            Some(parent) if syntax::node_covering(parent.start, parent.end, true)?.is_some() => node = parent,
+            _ => break,
+        }
+    }
+    Ok(Some(node))
+}
+
+/// What `J` and `S` put a dot on.
+#[derive(Clone, Copy)]
+enum AstSpread {
+    Children,
+    Siblings,
+}
+
+/// Replace every dot with one dot per child (or sibling) of its node. A dot
+/// with none is left as it is.
+fn ast_spread(spread: AstSpread) {
+    let mut dots = Vec::new();
+    for dot in ed::get_dots() {
+        let (start, end) = (dot.anchor.min(dot.cursor), dot.anchor.max(dot.cursor) + 1);
+        let nodes = match spread {
+            AstSpread::Children => syntax::node_children(start, end),
+            AstSpread::Siblings => siblings(start, end),
+        };
+        match nodes {
+            Ok(nodes) if nodes.iter().any(|n| n.end > n.start) => dots.extend(
+                nodes
+                    .iter()
+                    .filter(|n| n.end > n.start)
+                    .map(|n| Selection { anchor: n.start, cursor: n.end - 1 }),
+            ),
+            Ok(_) => dots.push(dot),
+            Err(error) => {
+                ed::message(&format!("ast mode: {error}"));
+                return;
+            }
+        }
+    }
+    ed::set_dots(&dots);
+}
+
+// ----- Text objects, from queries/<language>/textobjects.scm -----
+
+/// The query file text objects come from, with captures named as in
+/// nvim-treesitter and Helix: `@function.inside`, `@class.around`…
+const TEXT_OBJECTS: &str = "textobjects";
+
+/// Which part of a text object a key selects.
+#[derive(Clone, Copy)]
+enum ObjectPart {
+    Inside,
+    Around,
+    /// The next whole one after the dot.
+    Next,
+    /// The last whole one before the dot.
+    Previous,
+}
+
+/// The text object a typed letter names, as its capture's first part.
+fn text_object(key: Option<&str>) -> Option<&'static str> {
+    Some(match first_char(key)? {
+        'f' => "function",
+        't' => "class",
+        'a' => "parameter",
+        'c' => "comment",
+        'T' => "test",
+        _ => return None,
+    })
+}
+
+/// Select a text object with the current dot: the smallest one around it
+/// (inside or whole), or the next or previous whole one.
+fn select_object(key: Option<&str>, part: ObjectPart) {
+    let Some(object) = text_object(key) else {
+        ed::message("text objects: f function, t type, a argument, c comment, T test");
+        return;
+    };
+    let (start, end) = (dot_start(), dot_end() + 1);
+    let (name, range) = match part {
+        ObjectPart::Inside => (format!("{object}.inside"), start..end),
+        ObjectPart::Around => (format!("{object}.around"), start..end),
+        ObjectPart::Next => (format!("{object}.around"), start..ed::len()),
+        ObjectPart::Previous => (format!("{object}.around"), 0..end),
+    };
+    let query = syntax::Query::File(TEXT_OBJECTS.to_string());
+    let captures = match syntax::captures(&query, range.start, range.end) {
+        Ok(captures) => captures,
+        Err(error) => return ed::message(&format!("text objects: {error}")),
+    };
+    let candidates = captures.into_iter().filter(|c| c.name == name && c.end > c.start);
+    let found = match part {
+        // The smallest one the dot is inside.
+        ObjectPart::Inside | ObjectPart::Around => {
+            candidates.filter(|c| c.start <= start && c.end >= end).min_by_key(|c| c.end - c.start)
+        }
+        ObjectPart::Next => candidates.filter(|c| c.start > start).min_by_key(|c| c.start),
+        ObjectPart::Previous => candidates.filter(|c| c.start < start).max_by_key(|c| c.start),
+    };
+    match found {
+        Some(capture) => set_dot(capture.start, capture.end - 1),
+        None => ed::message(&format!(
+            "no {name} here (text objects come from queries/<language>/{TEXT_OBJECTS}.scm)"
+        )),
     }
 }
 

@@ -38,7 +38,7 @@ All of the above, the command menu included, comes from the bundled core plugin.
 The menu itself is generic: any plugin can open one. The text-tools plugin adds
 :sort-lines (Alt-s), :duplicate-line, :count-words and :plugin-stats.
 
-Space opens the files (f), buffers (b, k to close), the terminal (t) and
+Space opens the files (f), buffers (b, k to close), the terminal (t), the code lens (l) and
 Claude (i).
 ";
 
@@ -238,6 +238,7 @@ impl App {
                 let started = match request {
                     Some(TerminalRequest::Focus) => self.terminal.focus(),
                     Some(TerminalRequest::Toggle) => self.terminal.toggle(),
+                    Some(TerminalRequest::Run(line)) => self.terminal.run(&line),
                     None => None,
                 };
                 tasks.push(stream(started));

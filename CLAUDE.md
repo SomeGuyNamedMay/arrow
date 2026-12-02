@@ -79,7 +79,9 @@ src/
   components/            widgets: text_editor/ (Editor storage + view),
                          menu.rs, tree_menu.rs, keys.rs (Kakoune key notation)
 plugins/
-  core/                  modes, motions, editing, dot shifting, merging, undo
+  core/                  modes, motions, editing, dot shifting, merging, undo;
+                         ast mode: every syntax tree selection (nodes via
+                         `syntax.node-*`, text objects via textobjects.scm)
   text-tools/            sort-lines, duplicate-line, count-words, event hooks
   files/                 ranger-style file manager, buffer list and switching
   git/                   git: jobs (running git), status panel, signs/hunks,
@@ -92,10 +94,14 @@ plugins/
                          queries/<language>/conceal.scm
   lsp/                   language servers (rust-analyzer by default), built
                          from Arrow's parts: server.rs (framing, requests),
-                         text.rs (positions, URIs, edits), features.rs
+                         text.rs (positions, URIs, edits), features.rs,
+                         lens.rs (code lenses)
   claude/                Claude Code: chat panel, and an MCP server (through
                          `arrow mcp-bridge`) exposing buffers, the selection,
                          edits for approval and permission prompts
+  lens/                  Lapce-style code lens: the outline full size, other
+                         lines shrunk (line-style scales down to 10%), from
+                         queries/<language>/lens.scm or indentation
   config-example/        an example config plugin (built, not bundled; tests
                          load it)
 tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
@@ -117,7 +123,9 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
     - decorations (`text_editor/decorations.rs`) shift with the text in
       `Editor::replace` (dropped where an edit touches them, all cleared by
       `restore`), so they're never drawn over the wrong text;
-    - `syntax.captures` runs plugins' queries over the host's tree.
+    - `syntax.captures` runs plugins' queries over the host's tree, and
+      `node-covering` / `node-children` step through it a node at a time
+      (`SyntaxTree` in `syntax/query.rs`).
   - **Keep the core plugin off the slow paths.** Never copy the whole buffer
     into it (`slice(0, len)`) and never loop over `char-at`. Use the helpers,
     or core's `char_at` window, which must be cleared (`forget_window`) after
@@ -179,7 +187,10 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
     `Task::run` turns into `Message::Terminal(generation, _)`. Events from a
     replaced shell (an older generation) are ignored.
   - **Commands:** `terminal` and `terminal-toggle` are app commands. They only
-    set `Session::terminal_request`. `Session::press_all` stops the batch
+    set `Session::terminal_request`. `terminal` with an argument is
+    `TerminalRequest::Run`: `Panel::run` shows the terminal and types the
+    line and Enter without taking the keys (code lenses use it).
+    `Session::press_all` stops the batch
     there and returns the remaining keys, and `App` gives them to the terminal.
   - **Keys:** while the terminal has focus, `App::pump` sends keys straight to
     `Panel::press`. Ctrl-t (back to the editor) and Alt-t (hide) are the only
@@ -197,9 +208,11 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
     wasmtime's engine compatibility hash, so any change just misses.
   - **Loading:** a stale or damaged entry is compiled again. Tests pass no
     cache (`Session::start(_, false)`), so they never touch the user's folder.
-  - **Debug builds:** `Cargo.toml` sets `opt-level = 3` for the Cranelift and
-    wasmtime compiler crates, because unoptimised Cranelift made debug startup
-    take seconds.
+  - **Debug builds:** `Cargo.toml` sets `opt-level = 3` for every dependency
+    (`[profile.dev.package."*"]`); only Arrow's own code is unoptimised.
+    Unoptimised Cranelift made debug startup take seconds, and unoptimised
+    iced (text shaping, drawing) and tree-sitter made moving through a file
+    lag, since every key press redraws.
   - **Numbers:** startup in debug was 2.7 s; it is now 0.3 s on a first
     launch and under 20 ms afterwards.
   - **Changing engine settings** in `plugins::engine` is fine: the
@@ -253,7 +266,10 @@ tests/fixtures/          demo tree-sitter grammar + config used by syntax tests
   references and the diagnostics list are key-driven lists, hover is a
   widget panel (rendered with `plugins/markdown/src/render.rs`, compiled in
   through `#[path]`), signature help is a status segment, inlay hints are
-  text after the line. Documents are sent whole after a pause (`sync`
+  text after the line, code lenses (`lens.rs`) are gutter signs plus text
+  after the line, run from a menu (rust-analyzer runnables go to the
+  terminal; it only offers them because `server.rs` advertises the
+  `experimental.commands` it can carry out). Documents are sent whole after a pause (`sync`
   timer). Positions ask for `utf-32` and fall back to UTF-16
   (`text::Lines`). Workspace edits switch to open buffers for a moment, and
   open other files one by one through `open-file` (continuing on its

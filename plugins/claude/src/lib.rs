@@ -9,11 +9,18 @@
 //! - `get_selection`, `get_open_buffers` and `get_buffer` show Claude what
 //!   you see, unsaved changes included;
 //! - `propose_edit` is how Claude changes files: the edit is made in the
-//!   buffer, highlighted, and waits for you. Accept it (`Space y`, or `y` in
-//!   the panel) and the file is saved; reject it (`Space n`) and it's undone.
-//!   Claude Code's own file-writing tools are turned off;
+//!   buffer. In auto mode (the default) it's saved straight away; asking
+//!   first, it's highlighted and waits for you: accept it (`Space y`, or `y`
+//!   in the panel) and the file is saved; reject it (`Space n`) and it's
+//!   undone. Claude Code's own file-writing tools are turned off;
 //! - `approve` answers Claude Code's permission prompts (running a shell
-//!   command, say) with Allow and Deny in the panel.
+//!   command, say) with Allow and Deny in the panel. In auto mode Claude
+//!   Code runs with `--permission-mode auto`, so it only asks about what its
+//!   own checks don't judge safe.
+//!
+//! `m` in the panel (`:claude-mode`) switches between auto mode and asking
+//! first. Claude Code restarts in the new mode with the next message (after
+//! the current reply), carrying on the same conversation.
 //!
 //! A sandboxed plugin can't open the socket MCP needs, so `arrow mcp-bridge`
 //! carries the messages (see `src/mcp_bridge.rs` in the host): this plugin
@@ -34,7 +41,8 @@
 //! In the prompt box, Enter starts a new line, `Ctrl-Enter` sends and `Esc`
 //! leaves the box. The panel then has the keys: `i`, `a` or Enter to type
 //! again, `y` `n` `Y` `e` as above, `c` (or `Ctrl-c`) to stop a reply, `r` to
-//! send the last message again, `N` for a new conversation; and Arrow's own
+//! send the last message again, `N` for a new conversation, `m` to switch
+//! between auto mode and asking first; and Arrow's own
 //! panel keys: `j`/`k` to scroll, `q` to close, `Esc` back to the editor.
 //!
 //! The status bar shows what Claude is doing. A stopped reply's conversation
@@ -80,9 +88,15 @@ const SYSTEM_PROMPT: &str = "\
 You are running inside Arrow, a modal text editor, and the user reads your replies in a panel beside \
 their code. The `arrow` MCP server is the editor: `get_selection` gives what the user has selected, \
 `get_open_buffers` and `get_buffer` the files they have open (with unsaved changes, so prefer \
-`get_buffer` to reading an open file from disk). `propose_edit` is the only way to change files: the \
-edit is made in the editor and highlighted, and waits for the user to accept it (the file is then \
+`get_buffer` to reading an open file from disk). `propose_edit` is the only way to change files.";
+
+/// How edits go, added to [`SYSTEM_PROMPT`] for the mode Claude Code starts in.
+const ASKED_EDITS: &str = "\
+Each edit is made in the editor and highlighted, and waits for the user to accept it (the file is then \
 saved) or reject it. Propose one edit at a time, each small enough to review.";
+const AUTO_EDITS: &str = "\
+The user has turned on auto mode: each edit is made in the editor and saved straight away, without \
+waiting for them. Keep edits focused, and say what you changed.";
 
 /// One entry of the conversation.
 pub(crate) enum Entry {
@@ -131,6 +145,14 @@ pub(crate) struct State {
     accepted: u32,
     /// The last message sent, for `claude-retry`.
     last_prompt: Option<String>,
+    /// Auto mode (the default): edits are made and saved without waiting
+    /// for the user, and Claude Code runs in its own `auto` permission mode,
+    /// deciding which tool uses are safe and asking (in the panel) about
+    /// the rest. Off, every edit and tool use waits for y or n.
+    pub(crate) auto: bool,
+    /// The mode changed while Claude was replying: Claude Code restarts in
+    /// the new one (resuming the conversation) once the reply is done.
+    restart_after_reply: bool,
 }
 
 thread_local! {
@@ -152,6 +174,8 @@ thread_local! {
         opening: None,
         accepted: 0,
         last_prompt: None,
+        auto: true,
+        restart_after_reply: false,
     });
 }
 
@@ -175,6 +199,7 @@ impl Guest for Claude {
             ("claude-reject", "Reject what Claude is waiting on: an edit, or using a tool"),
             ("claude-accept-all", "Accept everything Claude is waiting on"),
             ("claude-goto", "Go to the edit Claude proposes, in the editor"),
+            ("claude-mode", "Switch Claude between auto mode (edits saved without asking) and asking first"),
             ("claude-program", "Run this program as Claude Code (a path; for the config plugin)"),
         ];
         for (name, description) in commands {
@@ -201,6 +226,7 @@ impl Guest for Claude {
             (PANEL_MODE, "<c-c>", "claude-cancel"),
             (PANEL_MODE, "r", "claude-retry"),
             (PANEL_MODE, "N", "claude-new"),
+            (PANEL_MODE, "m", "claude-mode"),
         ];
         for (mode, keys, command) in bindings {
             if let Err(error) = reg::bind_key(mode, keys, command) {
@@ -230,6 +256,7 @@ impl Guest for Claude {
                     }
                 }
                 "claude-goto" => goto(state),
+                "claude-mode" => switch_mode(state),
                 "claude-program" => match arg {
                     Some(program) if !program.is_empty() => state.program = program,
                     _ => ed::message("claude-program: give the path to Claude Code"),
@@ -294,6 +321,36 @@ fn goto(state: &mut State) {
     }
 }
 
+/// Switch between auto mode and asking first. Edits follow the new mode at
+/// once. Claude Code's permission mode is fixed when it starts, so it's
+/// stopped (now, or after the reply it's working on) and the next message
+/// starts it again in the new mode, carrying on the same conversation.
+fn switch_mode(state: &mut State) {
+    state.auto = !state.auto;
+    let note = if state.auto {
+        "Auto mode: edits are made and saved without asking, and Claude Code decides which tools are safe to use."
+    } else {
+        "Asking first: every edit and tool use waits for y or n."
+    };
+    state.transcript.push(Entry::Note(note.to_string()));
+    ed::message(&format!("claude: {}", if state.auto { "auto mode" } else { "asking first" }));
+    if state.busy {
+        state.restart_after_reply = true;
+    } else {
+        stop_for_restart(state);
+    }
+}
+
+/// Stop Claude Code quietly so the next message starts it again with the
+/// current settings. The conversation is resumed, so nothing is lost.
+fn stop_for_restart(state: &mut State) {
+    state.restart_after_reply = false;
+    if let Some(claude) = state.claude {
+        state.stopping = true;
+        process::kill(claude);
+    }
+}
+
 /// Send the last message again: after stopping a reply, say.
 fn retry(state: &mut State) {
     match state.last_prompt.clone() {
@@ -355,12 +412,18 @@ fn start_claude(state: &mut State) {
         "Grep",
         "Glob",
         "LS",
-        "--append-system-prompt",
-        SYSTEM_PROMPT,
     ]
     .iter()
     .map(|arg| arg.to_string())
     .collect();
+    if state.auto {
+        // Claude Code's own auto mode: it decides which tool uses are safe
+        // to run without asking. What it still wants checked comes to
+        // `approve`, and so to the panel, as before.
+        args.extend(["--permission-mode".to_string(), "auto".to_string()]);
+    }
+    let edits = if state.auto { AUTO_EDITS } else { ASKED_EDITS };
+    args.extend(["--append-system-prompt".to_string(), format!("{SYSTEM_PROMPT} {edits}")]);
     if let Some(session) = &state.session {
         args.extend(["--resume".to_string(), session.clone()]);
     }
@@ -579,6 +642,10 @@ fn claude_said(state: &mut State, line: &str) {
                 let why = message["result"].as_str().or(message["subtype"].as_str()).unwrap_or("error");
                 state.transcript.push(Entry::Error(why.to_string()));
             }
+            // The mode was switched during the reply: restart in it now.
+            if state.restart_after_reply {
+                stop_for_restart(state);
+            }
         }
         _ => {}
     }
@@ -633,10 +700,11 @@ fn redraw(state: &mut State) {
     } else if state.busy {
         ("claude: working…".to_string(), Role::Accent)
     } else if state.claude.is_some() {
+        let name = if state.auto { "claude (auto)" } else { "claude" };
         match state.accepted {
-            0 => ("claude".to_string(), Role::Muted),
-            1 => ("claude: 1 edit".to_string(), Role::Muted),
-            n => (format!("claude: {n} edits"), Role::Muted),
+            0 => (name.to_string(), Role::Muted),
+            1 => (format!("{name}: 1 edit"), Role::Muted),
+            n => (format!("{name}: {n} edits"), Role::Muted),
         }
     } else {
         status::remove_segment("claude");

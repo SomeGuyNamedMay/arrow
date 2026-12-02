@@ -261,17 +261,27 @@ fn apply(state: &mut State, id: Value, edit: EditArgs, buffer: u32) {
     let old_len = edit.old.chars().count() as u32;
     let new_len = edit.new.chars().count() as u32;
     ed::edit(start, start + old_len, &edit.new);
-    highlight(start, new_len);
     ed::set_selection(Selection { anchor: start, cursor: start });
-    ed::message("Claude proposes an edit: Space y accepts, Space n rejects, Space e shows it");
-    state.pending.push_back(Pending::Edit(Proposal {
+    let proposal = Proposal {
         id,
         file: edit.file,
         buffer,
         start,
         old: edit.old,
         new: edit.new,
-    }));
+    };
+    // Auto mode: no waiting. The edit is kept and saved now, as if accepted;
+    // `u` in the file still undoes it (then save again).
+    if state.auto {
+        let file = proposal.file.clone();
+        finish_edit(state, proposal, true);
+        state.transcript.push(crate::Entry::Note(format!("↳ edited and saved {file}")));
+        ed::message(&format!("Claude edited {file} (auto mode; u undoes it)"));
+        return;
+    }
+    highlight(start, new_len);
+    ed::message("Claude proposes an edit: Space y accepts, Space n rejects, Space e shows it");
+    state.pending.push_back(Pending::Edit(proposal));
 }
 
 /// Switch to a proposed edit's buffer and select its new text. False if the
@@ -324,6 +334,11 @@ pub fn finish_edit(state: &mut State, proposal: Proposal, accept: bool) {
     decorations::clear_layer(LAYER);
     let new_len = proposal.new.chars().count() as u32;
     if accept {
+        // `write` is queued, and saves whichever buffer is current when it
+        // runs. Several edits accepted in one go (auto mode, or accept-all)
+        // can be in different files, so switch back to this one first; the
+        // queue runs in order, so each write gets its own file.
+        ed::run_command("switch-buffer", Some(&proposal.buffer.to_string()));
         ed::run_command("write", None);
         state.accepted += 1;
         answer(state, &proposal.id, "The user accepted the edit; it's in the file, saved.", false);

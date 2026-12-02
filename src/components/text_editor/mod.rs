@@ -31,8 +31,10 @@ const FONT_SIZE: f32 = 15.0;
 /// (a Markdown heading, say), which scales its height too.
 const LINE_HEIGHT: f32 = 20.0;
 const PADDING: f32 = 10.0;
-/// The smallest a line can be scaled to, which bounds how many fit.
-const MIN_SCALE: f32 = 0.5;
+/// The smallest a line can be scaled to, which bounds how many fit. Small
+/// enough for the code lens view, which shrinks all but a file's outline
+/// to slivers (the decorations' 10% floor).
+const MIN_SCALE: f32 = 0.1;
 
 /// Width of an insert-mode bar, as a fraction of one character.
 const BAR_WIDTH: f32 = 0.2;
@@ -186,10 +188,14 @@ impl TextEditor {
         };
         let lines = (top..bottom).map(|n| {
             let look = look_of(n);
+            // A line shrunk below normal (the code lens view's slivers) has
+            // no room for a readable number or sign: blanks keep the
+            // gutter's width, so its text still lines up with the rest.
+            let shrunk = look.scale < 1.0;
             let sign: Element<'a, Message> = if sign_width > 0 {
                 let (mark, color) = match &look.sign {
-                    Some(sign) => (sign.text.as_str(), role_color(&palette, sign.role)),
-                    None => ("", palette.editor_gutter),
+                    Some(sign) if !shrunk => (sign.text.as_str(), role_color(&palette, sign.role)),
+                    _ => ("", palette.editor_gutter),
                 };
                 text(format!("{mark:<sign_width$}"))
                     .font(Font::MONOSPACE)
@@ -203,7 +209,8 @@ impl TextEditor {
             let line_height = LineHeight::Absolute((LINE_HEIGHT * look.scale).into());
             // The line's newline, or one past the end if the text doesn't end with one.
             let (start, end) = (editor.line_start(n), editor.line_end(n));
-            let number = text(format!("{:>gutter_width$} ", n + 1))
+            let label = if shrunk { String::new() } else { (n + 1).to_string() };
+            let number = text(format!("{label:>gutter_width$} "))
                 .font(Font::MONOSPACE)
                 .size(FONT_SIZE)
                 .line_height(line_height)

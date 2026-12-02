@@ -5,6 +5,7 @@
 //! |---|---|
 //! | `git-status` | the status panel: stage, unstage, discard, diff, commit, push… |
 //! | `git-commit` | commit (a message box; Claude can draft the message) |
+//! | `git-add` | stage the current file whole, a new (untracked) one too |
 //! | `git-diff` / `git-diff-open` | the current file's diff in a buffer / from a diff line, go to the code |
 //! | `git-next-hunk` / `git-previous-hunk` | next / previous change in this file (marked in the gutter) |
 //! | `git-stage-hunk` / `git-reset-hunk` / `git-preview-hunk` | stage / reset / preview the change under the cursor |
@@ -87,6 +88,7 @@ struct Plugin;
 const COMMANDS: &[(&str, &str)] = &[
     ("git-status", "Git status: stage, unstage, discard, diff, commit"),
     ("git-commit", "Commit the staged changes"),
+    ("git-add", "Stage the current file, whole (a new file too)"),
     ("git-diff", "The current file's changes, as a diff buffer"),
     ("git-diff-open", "In a diff, go to the code the cursor's line is about"),
     ("git-next-hunk", "Go to the next change in this file"),
@@ -210,6 +212,7 @@ fn command(g: &mut Git, name: &str, arg: String) {
         "git-unstage-all" => jobs::git(g, &["reset", "-q"], None, jobs::Then::changed("unstaged everything")),
         "git-refresh" => status::refresh(g),
         "git-commit" => commit::open(g),
+        "git-add" => add_current_file(g),
         "git-commit-amend" => commit::toggle_amend(g),
         "git-commit-draft" => commit::draft(g),
         "git-commit-focus" => commit::focus(g),
@@ -246,6 +249,21 @@ fn command(g: &mut Git, name: &str, arg: String) {
         _ => {}
     }
     update_segments(g);
+}
+
+/// Stage the current buffer's file as it is on disk, whether git tracks it
+/// yet or not.
+fn add_current_file(g: &mut Git) {
+    let name = ed::get_buffer_name();
+    if name.starts_with('*') && name.ends_with('*') {
+        return ed::message(&format!("{name} isn't a file"));
+    }
+    // git stages what's on disk, so unsaved edits wouldn't be in it.
+    let id = ed::get_buffer_id();
+    if ed::list_buffers().iter().any(|b| b.id == id && b.modified) {
+        return ed::message(&format!("{name} has unsaved changes: :write it first, so they're staged too"));
+    }
+    jobs::git(g, &["add", "--", &name], None, jobs::Then::changed(&format!("staged {name}")));
 }
 
 /// A job finished: hand its result to whatever was waiting for it.

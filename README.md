@@ -56,9 +56,11 @@ with the next key, and Esc cancels the sequence.
 | `u` `U` | undo, redo |
 | `:` or `Alt-x` | command menu: type to filter, Enter to run |
 | `?` | list every key binding and what it does |
+| `v` | ast mode: select syntax tree nodes (see [Ast mode](#ast-mode)) |
 | `Space f` | file manager (ranger style; `h` `j` `k` `l` to move, Enter to open) |
 | `Space b` | switch between open buffers |
-| `Ctrl-s` or `:write` | save the buffer to its file |
+| `Ctrl-s` or `:write` | save the buffer to its file (folders it needs are made) |
+| `:new-file` | create a file: asks for its path (starting in the current file's folder), writes it, and opens it; an existing file is just opened |
 | `Space k` | close the current buffer (refused if it has unsaved changes; `:discard-buffer` closes it anyway) |
 | `:git-…` | git (see [Git](#git)): `:git-status`, `:git-commit`, `:git-next-hunk`… |
 | `:lsp-…` | language server (see [Language servers](#language-servers)): `:lsp-definition`, `:lsp-references`, `:lsp-hover`… |
@@ -75,8 +77,9 @@ with the next key, and Esc cancels the sequence.
 | `Ctrl-t` or `Space t` | open the terminal and type into it (in the terminal, `Ctrl-t` goes back to the editor) |
 | `Alt-t` | show or hide the terminal |
 | `Alt-s`, `:duplicate-line`, `:count-words` | sort lines, duplicate line, count words (from the text-tools plugin) |
+| `Space l`, `Ctrl-e` or `:code-lens` | code lens: zoom out to the file's outline, the rest shrunk to slivers; again to zoom back in (see [Code lens](#code-lens)) |
 
-`Space` holds only the file manager, buffers, the terminal and Claude. Every
+`Space` holds only the file manager, buffers, the terminal, Claude and the code lens. Every
 other plugin command is in the command menu (`:`), and the config plugin can
 bind any of them to keys.
 
@@ -103,6 +106,10 @@ Hiding the terminal doesn't stop the shell: its output, directory and history
 are all there when you bring it back. Its output is also saved, so when you
 next start Arrow the terminal opens with the previous session's history above
 a fresh shell. If the shell exits, any key starts a new one.
+
+The `terminal` command given a command line (`run-command("terminal",
+Some("cargo test"))` from a plugin) shows the terminal and runs that line in
+the shell, leaving the keys with the editor. Code lenses' `▶ Run` uses this.
 
 ## Configuration
 
@@ -217,6 +224,7 @@ Git's commands are in the command menu (`:`); they aren't bound to keys:
 |---|---|
 | `git-status` | the status panel (below) |
 | `git-commit` | commit: a box for the message, with what's staged |
+| `git-add` | stage the current file whole, including a new file git doesn't track yet (save it first) |
 | `git-diff` | the current file's changes since the last commit, as a diff buffer |
 | `git-diff-open` | on a line of a diff, go to the code it's about |
 | `git-next-hunk` / `git-previous-hunk` | next / previous change in this file |
@@ -272,6 +280,8 @@ installs it); a server starts when you open a file it's for.
 | `lsp-diagnostics` | every diagnostic, in a list (Enter goes there) |
 | `lsp-next-diagnostic` / `lsp-previous-diagnostic` | next / previous diagnostic in this file |
 | `lsp-inlay-hints` | inlay hints (types, parameter names) on or off |
+| `lsp-code-lens` | run the cursor line's code lens (`▶ Run`, `▶ Run Test`, `3 implementations`), or pick one of the file's |
+| `lsp-code-lens-toggle` | code lenses shown or not |
 | `lsp-restart` | restart the servers |
 | `Ctrl-n`, in insert mode | complete the word before the cursor |
 
@@ -281,6 +291,14 @@ the server is doing ("indexing 40%"). Completion opens the menu, filtered by
 what you've typed: keep typing to narrow it, Enter inserts. While you type a
 call's arguments, the status bar shows its signature with the current
 parameter in bold. Inlay hints show after the line.
+
+Code lenses work as in Lapce. Lines with one are marked `▸` in the gutter,
+with the lenses' titles after the line. `lsp-code-lens` runs the cursor line's
+lens, or opens a menu when the line has several or none. rust-analyzer's
+`▶ Run` and `▶ Run Test` type their `cargo` command into the terminal.
+"N implementations" and "N references" list the places. Other commands are
+sent back to the server. On a line with a diagnostic, the diagnostic's sign
+and message win, and inlay hints leave lens lines alone.
 
 To change a server's settings or add servers, have your config plugin run
 `lsp-configure` with JSON (merged into what's there; `null` removes a
@@ -299,8 +317,8 @@ ed::run_command("lsp-configure", Some(r#"{
 A server has a `command`, its `args`, the file `extensions` it's for, a
 `language_id` (default: its name), `settings` (what it's told when it asks
 for configuration) and `initialization_options`. `"auto_complete": true` opens
-completion by itself after `.` or `::`, and `"inlay_hints": false` starts with
-inlay hints off.
+completion by itself after `.` or `::`, `"inlay_hints": false` starts with
+inlay hints off, and `"code_lens": false` starts with code lenses off.
 
 ### Concealing symbols
 
@@ -327,6 +345,67 @@ replacement is padded with spaces to the width of what it replaces, so the
 columns after it don't move; `(#set! pad "false")` turns that off.
 `:conceal-toggle` turns concealing off and on.
 
+### Ast mode
+
+Everything that selects by the syntax tree happens in a mode of its own.
+`v` enters it, selecting the node under each dot (an identifier, say); then
+`h` `j` `k` `l` move through the tree as it's drawn:
+
+| key | |
+|---|---|
+| `k` (`↑`) | out to the node around it: `x` → `let x = 1;` → the block it's in |
+| `j` (`↓`) | in to its first child |
+| `l` (`→`), `h` (`←`) | the next / previous node beside it |
+| `L`, `H` | grow the selection over the next / previous node beside it |
+| `gh`, `gl` | the first / last node beside it |
+| `gk` | the top-level item it's in (the function or type, say) |
+| `J` | a dot on every node inside it |
+| `S` | a dot on every node beside it (itself included) |
+| `i` + letter, `a` + letter | inside / all of a text object around it |
+| `]` + letter, `[` + letter | the next / previous text object |
+| `d`, `y`, `s`, `p`, `R`, `u`, `U` | as in normal mode, staying in ast mode |
+| `Esc` or `v` | back to normal mode, the nodes still selected |
+
+It works at every dot at once. Only named nodes are selected, so `k` from an
+argument goes to the argument list, not to a comma. It needs a grammar for
+the buffer's language (see [Syntax highlighting](#syntax-highlighting));
+without one, `v` says so and stays in normal mode.
+
+**Text objects** come from `queries/<language>/textobjects.scm`, with
+captures named as in nvim-treesitter and Helix. The letters are `f`
+(`@function`), `t` (`@class`, for types), `a` (`@parameter`, for arguments),
+`c` (`@comment`) and `T` (`@test`), each `.inside` or `.around`. For Rust:
+
+```scheme
+(function_item body: (_) @function.inside) @function.around
+(struct_item) @class.around
+(enum_item) @class.around
+(impl_item body: (_) @class.inside) @class.around
+(parameter) @parameter.around
+(arguments (_) @parameter.around)
+(line_comment) @comment.around
+(block_comment) @comment.around
+```
+
+### Code lens
+
+As in Lapce, `Space l` (or `Ctrl-e`, `:code-lens`) zooms out: the file's outline (its
+functions, types, impls…) stays at full size and every other line shrinks to
+a sliver, so the whole file's shape fits on the screen and you can see where
+the bulk of the code is. The cursor's line stays full size; move as usual,
+then `Space l` again to zoom back in where the cursor is. It's per buffer.
+
+What counts as the outline comes from `queries/<language>/lens.scm`, if the
+language has one: the first line of everything it captures. For Rust:
+
+```scheme
+(source_file (_) @item)
+(declaration_list (_) @item)
+```
+
+keeps top-level items and what's inside `impl` and `trait` blocks. Without a
+query (or a grammar), the outline is the lines that aren't indented or blank.
+
 ### Inline Markdown preview
 
 `.md` files are drawn styled in place, like Obsidian's live preview:
@@ -345,12 +424,23 @@ editor rather than around it:
 
 - it can see what you have selected and the files you have open, unsaved
   changes included (Arrow tells it which file you're in with each message);
-- it changes files only by proposing edits: each edit is made in the buffer
-  and highlighted, and the panel shows the diff. Accept it (`Space y`) and
-  the file is saved; reject it (`Space n`) and it's undone; `Space e` takes
-  you to it. Claude Code's own file-writing tools are turned off;
-- when it wants to do something that needs permission, such as running a
-  shell command, the panel asks you to allow or deny it.
+- it changes files only through the editor: each edit is made in the
+  buffer. Claude Code's own file-writing tools are turned off;
+- it runs in one of two modes, switched with `m` in the panel
+  (`:claude-mode`):
+  - **auto mode**, the default: edits are made and saved straight away,
+    and Claude Code runs in its own auto permission mode
+    (`--permission-mode auto`), deciding which tool uses are safe. Anything
+    it still wants checked (a risky shell command, say) waits in the panel
+    for you to allow or deny. `u` in a file undoes Claude's edit there;
+  - **asking first**: each edit is highlighted and the panel shows the
+    diff. Accept it (`Space y`) and the file is saved; reject it (`Space n`)
+    and it's undone; `Space e` takes you to it. Every shell command and
+    other tool that needs permission waits for you to allow or deny it.
+
+  Switching restarts Claude Code in the new mode with your next message
+  (after the reply it's working on), carrying on the same conversation.
+  Auto mode needs a version of Claude Code with that permission mode.
 
 It's all on the keyboard. In the prompt box, `Esc` leaves the box, and the
 panel then has the keys (it lists them as you go):
@@ -361,13 +451,14 @@ panel then has the keys (it lists them as you go):
 | `y`, `n` | accept / reject (or allow / deny) what's waiting |
 | `Y` | accept everything waiting |
 | `e` | go to the proposed edit, in the editor |
+| `m` | switch between auto mode and asking first |
 | `c`, `Ctrl-c` | stop Claude's reply (the next message carries on the conversation) |
 | `r` | send your last message again |
 | `N` | start a new conversation |
 | `j` `k`, `q`, `Esc` | scroll, close the panel, back to the editor |
 
 The status bar shows what Claude is doing (`claude: working…`, `claude:
-waiting for you`, the number of edits you've accepted).
+waiting for you`, the number of edits made), with `(auto)` in auto mode.
 
 It needs [Claude Code](https://docs.anthropic.com/en/docs/claude-code)
 installed, as `claude` on your PATH. If it's somewhere else, point the plugin
@@ -552,6 +643,10 @@ in `queries/<language>/` (`file("conceal")`). Compiled queries are kept, so
 asking on every change is cheap. The tree is brought up to date before every
 event, so ask from an event handler; straight after an edit of your own the
 tree is behind, and `captures` says so.
+
+`node-covering` and `node-children` walk the tree a step at a time: the
+smallest named node covering a range (or the smallest bigger one, to grow a
+selection), and a node's named children. Ast mode is built on them.
 
 ## How it's built
 

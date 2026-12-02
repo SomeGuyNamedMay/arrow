@@ -18,6 +18,7 @@ const BUNDLED: &[(&str, &str)] = &[
     ("conceal", "conceal"),
     ("claude", "claude"),
     ("lsp", "lsp"),
+    ("lens", "lens"),
     ("config-example", "config-example"),
 ];
 

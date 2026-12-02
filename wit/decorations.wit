@@ -56,7 +56,8 @@ interface decorations {
         /// Any character on the line (its start, say). The style moves with it.
         at: u32,
         /// Text size, as a percentage of the editor's: 100 is normal, 150 half
-        /// as big again. From 50 to 300.
+        /// as big again. From 10 to 300; the code lens view shrinks lines to
+        /// a sliver this way.
         scale: u16,
         /// Drawn on the code background, across the whole line.
         code-background: bool,

@@ -42,7 +42,7 @@ use tree_sitter::{InputEdit, Language, Parser, Point, Query, Tree, WasmStore};
 use crate::components::text_editor::TextEditor;
 use crate::plugins::BufferId;
 pub use config::{LanguageConfig, Languages};
-pub use query::{QueryCache, QuerySource, SyntaxTree};
+pub use query::{NodeSpan, QueryCache, QuerySource, SyntaxTree};
 
 /// The colors captures get when the theme doesn't say (for tests).
 #[cfg(test)]

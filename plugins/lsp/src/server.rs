@@ -27,6 +27,11 @@ pub enum Pending {
     Format,
     InlayHints(String),
     Highlights(String),
+    /// Code lenses for this document.
+    CodeLens(String),
+    /// `codeLens/resolve` for lens `index` of a document, from request
+    /// `generation` (answers for older requests are dropped).
+    CodeLensResolve { uri: String, index: usize, generation: u64 },
     Signature,
     /// An answer nothing waits for.
     Ignore,
@@ -259,6 +264,8 @@ fn capabilities() -> Value {
             "workspaceFolders": true,
             "symbol": {},
             "workspaceEdit": {"documentChanges": true},
+            "codeLens": {"refreshSupport": true},
+            "executeCommand": {},
         },
         "textDocument": {
             "synchronization": {"didSave": true},
@@ -277,6 +284,14 @@ fn capabilities() -> Value {
             "formatting": {},
             "rename": {},
             "inlayHint": {},
+            "codeLens": {},
+        },
+        // rust-analyzer only offers lenses whose commands the client says it
+        // can carry out (see `features::run_lens`).
+        "experimental": {
+            "commands": {"commands": [
+                "rust-analyzer.runSingle", "rust-analyzer.showReferences", "rust-analyzer.gotoLocation",
+            ]},
         },
     })
 }

@@ -32,6 +32,63 @@ pub struct SyntaxTree {
     pub dir: Arc<Path>,
 }
 
+/// A named node of a tree, by character position (end exclusive).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeSpan {
+    pub start: usize,
+    pub end: usize,
+    pub kind: String,
+}
+
+impl NodeSpan {
+    fn of(node: Node, rope: &Rope) -> Self {
+        let bytes = node.byte_range();
+        Self {
+            start: rope.byte_to_char(bytes.start),
+            end: rope.byte_to_char(bytes.end),
+            kind: node.kind().to_string(),
+        }
+    }
+}
+
+impl SyntaxTree {
+    /// The smallest named node covering characters `chars`, or with
+    /// `bigger`, the smallest that's bigger than `chars` (to grow a
+    /// selection out one node). `None` when nothing bigger covers it.
+    pub fn node_covering(&self, rope: &Rope, chars: Range<usize>, bigger: bool) -> Option<NodeSpan> {
+        let bytes = byte_range(rope, chars);
+        let mut node = self.tree.root_node().named_descendant_for_byte_range(bytes.start, bytes.end)?;
+        // The node covers `bytes`; one exactly as big isn't a step out, so go
+        // up to the first named ancestor that's bigger.
+        while bigger && (node.byte_range() == bytes || !node.is_named()) {
+            node = node.parent()?;
+        }
+        Some(NodeSpan::of(node, rope))
+    }
+
+    /// The named children of the smallest named node covering `chars`, in
+    /// order, leaving out empty ones (a node tree-sitter inserted to recover
+    /// from an error).
+    pub fn node_children(&self, rope: &Rope, chars: Range<usize>) -> Vec<NodeSpan> {
+        let bytes = byte_range(rope, chars);
+        let Some(node) = self.tree.root_node().named_descendant_for_byte_range(bytes.start, bytes.end) else {
+            return Vec::new();
+        };
+        let mut cursor = node.walk();
+        node.named_children(&mut cursor)
+            .filter(|child| !child.byte_range().is_empty())
+            .map(|child| NodeSpan::of(child, rope))
+            .collect()
+    }
+}
+
+/// Characters `chars` as bytes, clamped to the text.
+fn byte_range(rope: &Rope, chars: Range<usize>) -> Range<usize> {
+    let end = chars.end.min(rope.len_chars());
+    let start = chars.start.min(end);
+    rope.char_to_byte(start)..rope.char_to_byte(end)
+}
+
 /// One capture, by character position.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Capture {

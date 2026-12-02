@@ -71,6 +71,18 @@ impl Panel {
         }
     }
 
+    /// Show the panel and type `line` into the shell, then Enter, starting a
+    /// shell if needed (the pty holds the line until the shell reads it). The
+    /// keys stay where they were.
+    pub fn run(&mut self, line: &str) -> Started {
+        self.shown = true;
+        let started = self.start_if_needed();
+        if let Some(terminal) = &mut self.terminal {
+            terminal.type_line(line);
+        }
+        started
+    }
+
     /// Hide the panel. The shell keeps running.
     pub fn hide(&mut self) {
         self.shown = false;
