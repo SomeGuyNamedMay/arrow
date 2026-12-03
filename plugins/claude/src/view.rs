@@ -44,13 +44,13 @@ pub fn content(state: &State) -> PanelContent {
         vec![bold("Asking first", Role::Accent), muted("  every edit and tool use waits for y or n")]
     };
     widgets.push(text("mode", None, mode));
-    let mut keys = vec![("Ctrl-Enter", "send"), ("Esc", "leave the box"), ("i", "type")];
+    let mut keys = vec![("Ctrl-Enter", "send"), ("Esc", "leave the box"), ("f", "type")];
     if state.busy {
         keys.push(("c", "stop"));
     } else if state.last_prompt.is_some() {
         keys.push(("r", "resend"));
     }
-    keys.push(("m", if state.auto { "ask first" } else { "auto mode" }));
+    keys.push(("t", if state.auto { "ask first" } else { "auto mode" }));
     keys.extend([("N", "new chat"), ("q", "close")]);
     widgets.push(text("keys", None, key_hints(&keys)));
 
@@ -100,7 +100,7 @@ fn waiting(widgets: &mut Vec<Widget>, pending: &Pending, count: usize) {
     };
     let mut keys = vec![("y", yes), ("n", no)];
     if matches!(pending, Pending::Edit(_)) {
-        keys.push(("e", "go to it"));
+        keys.push(("o", "go to it"));
     }
     if count > 1 {
         keys.push(("Y", "accept all"));
@@ -109,7 +109,7 @@ fn waiting(widgets: &mut Vec<Widget>, pending: &Pending, count: usize) {
     widgets.push(text(
         "answer-editor",
         Some("waiting"),
-        vec![muted("From the editor: Space y, Space n, Space e, Space Y.")],
+        vec![muted("From the editor: Space y, Space n, Space o, Space Y.")],
     ));
 }
 

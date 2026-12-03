@@ -41,22 +41,32 @@ bottom right (with a line-art cat in its corner, after Kakoune's) lists the keys
 that can follow and what they do; `+…` entries lead to more keys. It goes
 with the next key, and Esc cancels the sequence.
 
+The keyboard is split by job (QWERTY, down the middle): **everything that
+selects is on the right hand, and everything that changes mode is on the
+left.** Editing keys sit where they fit.
+
 | Keys | What they do |
 |---|---|
+| **Right hand: selecting** | |
 | `h` `j` `k` `l`, arrows | move (uppercase, or Shift+arrow, extends the dot instead) |
-| `w` `e` `b` | select the next word, to the word's end, the previous word (`W` `E` `B` extend) |
-| `x`, `%` | select the line, select everything |
-| `gh` `gl` `gg` `ge` | go to line start, line end, buffer start, buffer end (`G…` extends) |
-| `c`, `,` | add a dot on the line below the newest one, remove the oldest dot |
-| `i` `a` `I` `A` `o` `O` | insert before, after, at line start, at line end, on a new line below or above |
+| `u` `i` `o` | select the previous word, to the word's end, the next word (`U` `I` `O` extend; with Alt, WORDs) |
+| `'`, `"` | select the line, select everything |
+| `mh` `ml` `mi` `mk` `mj` `mn` | go to line start, line end, first non-blank, buffer start, last line, buffer end (`M…` extends) |
+| `.`, `,` | add a dot on the line below the newest one, remove the oldest dot |
+| `;`, `Alt-;` | collapse each dot to its cursor, flip which end is the cursor |
+| **Left hand: changing mode** | |
+| `f` `a` `F` `A` | insert before, after, at line start, at line end |
+| `e` `E` | insert on a new line below, above |
+| `s` | change: delete the selection and insert |
+| `v` | ast mode: select syntax tree nodes (see [Ast mode](#ast-mode)) |
 | `Esc` | back to normal mode |
-| `d` `s` `y` `p` `P` `R` | delete, change, yank, paste after, paste before, replace with yank |
+| **Editing** | |
+| `d` `y` `p` `P` `R` | delete, yank, paste after, paste before, replace with yank |
 | `r`, `~`, `` ` `` | replace characters, uppercase, lowercase |
 | `>` `<` | indent, dedent |
-| `u` `U` | undo, redo |
+| `z` `Z` | undo, redo |
 | `:` or `Alt-x` | command menu: type to filter, Enter to run |
 | `?` | list every key binding and what it does |
-| `v` | ast mode: select syntax tree nodes (see [Ast mode](#ast-mode)) |
 | `Space f` | file manager (ranger style; `h` `j` `k` `l` to move, Enter to open) |
 | `Space b` | switch between open buffers |
 | `Ctrl-s` or `:write` | save the buffer to its file (folders it needs are made) |
@@ -72,7 +82,7 @@ with the next key, and Esc cancels the sequence.
 | `Space I` | show or hide the Claude panel |
 | `Space y`, `Space n` | accept or reject what Claude is waiting on: an edit, or running a tool |
 | `Space Y` | accept everything Claude is waiting on |
-| `Space e` | go to the edit Claude proposes |
+| `Space o` | go to the edit Claude proposes |
 | `Ctrl-w` or click | move the keys to the next panel (or the one clicked), and back to the editor |
 | `Ctrl-t` or `Space t` | open the terminal and type into it (in the terminal, `Ctrl-t` goes back to the editor) |
 | `Alt-t` | show or hide the terminal |
@@ -357,13 +367,13 @@ Everything that selects by the syntax tree happens in a mode of its own.
 | `j` (`↓`) | in to its first child |
 | `l` (`→`), `h` (`←`) | the next / previous node beside it |
 | `L`, `H` | grow the selection over the next / previous node beside it |
-| `gh`, `gl` | the first / last node beside it |
-| `gk` | the top-level item it's in (the function or type, say) |
+| `mh`, `ml` | the first / last node beside it |
+| `mk` | the top-level item it's in (the function or type, say) |
 | `J` | a dot on every node inside it |
-| `S` | a dot on every node beside it (itself included) |
-| `i` + letter, `a` + letter | inside / all of a text object around it |
+| `K` | a dot on every node beside it (itself included) |
+| `i` + letter, `o` + letter | inside / all of ("outside") a text object around it |
 | `]` + letter, `[` + letter | the next / previous text object |
-| `d`, `y`, `s`, `p`, `R`, `u`, `U` | as in normal mode, staying in ast mode |
+| `d`, `y`, `s`, `p`, `R`, `z`, `Z` | as in normal mode, staying in ast mode |
 | `Esc` or `v` | back to normal mode, the nodes still selected |
 
 It works at every dot at once. Only named nodes are selected, so `k` from an
@@ -426,7 +436,7 @@ editor rather than around it:
   changes included (Arrow tells it which file you're in with each message);
 - it changes files only through the editor: each edit is made in the
   buffer. Claude Code's own file-writing tools are turned off;
-- it runs in one of two modes, switched with `m` in the panel
+- it runs in one of two modes, switched with `t` in the panel
   (`:claude-mode`):
   - **auto mode**, the default: edits are made and saved straight away,
     and Claude Code runs in its own auto permission mode
@@ -435,7 +445,7 @@ editor rather than around it:
     for you to allow or deny. `u` in a file undoes Claude's edit there;
   - **asking first**: each edit is highlighted and the panel shows the
     diff. Accept it (`Space y`) and the file is saved; reject it (`Space n`)
-    and it's undone; `Space e` takes you to it. Every shell command and
+    and it's undone; `Space o` takes you to it. Every shell command and
     other tool that needs permission waits for you to allow or deny it.
 
   Switching restarts Claude Code in the new mode with your next message
@@ -447,11 +457,11 @@ panel then has the keys (it lists them as you go):
 
 | key | |
 |---|---|
-| `i`, `a`, `Enter` | back to the prompt box |
+| `f`, `a`, `Enter` | back to the prompt box |
 | `y`, `n` | accept / reject (or allow / deny) what's waiting |
 | `Y` | accept everything waiting |
-| `e` | go to the proposed edit, in the editor |
-| `m` | switch between auto mode and asking first |
+| `o` | go to the proposed edit, in the editor |
+| `t` | switch between auto mode and asking first |
 | `c`, `Ctrl-c` | stop Claude's reply (the next message carries on the conversation) |
 | `r` | send your last message again |
 | `N` | start a new conversation |

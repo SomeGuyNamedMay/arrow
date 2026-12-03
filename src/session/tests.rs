@@ -101,14 +101,14 @@ fn the_syntax_tree_follows_edits_made_through_plugins() {
     app.core.editor.editor_mut().set_name("example.demo".into());
     // The first key picks the language; then edits at two dots, in insert
     // mode, in one batch the way the window sends them.
-    type_keys(&mut app, "c");
-    type_keys(&mut app, "i{ <esc>");
+    type_keys(&mut app, ".");
+    type_keys(&mut app, "f{ <esc>");
     assert_eq!(text(&app), "{ let a = 1;\n{ let b = 2;\n");
     let tree = app.syntax.as_ref().unwrap().tree(app.core.buffer_id).unwrap().root_node().to_sexp();
     assert!(tree.starts_with("(source_file (ERROR"), "unclosed blocks: {tree}");
 
     // Undo restores the whole text in one replace; the tree still matches.
-    type_keys(&mut app, "u");
+    type_keys(&mut app, "z");
     assert_eq!(text(&app), "let a = 1;\nlet b = 2;\n");
     let tree = app.syntax.as_ref().unwrap().tree(app.core.buffer_id).unwrap().root_node().to_sexp();
     assert_eq!(
@@ -116,7 +116,7 @@ fn the_syntax_tree_follows_edits_made_through_plugins() {
         "(source_file (binding name: (identifier) (number)) (binding name: (identifier) (number)))"
     );
 
-    type_keys(&mut app, "%dilet c = \"done\";<esc>");
+    type_keys(&mut app, "\"dflet c = \"done\";<esc>");
     assert_eq!(text(&app), "let c = \"done\";\n");
     let tree = app.syntax.as_ref().unwrap().tree(app.core.buffer_id).unwrap().root_node().to_sexp();
     assert_eq!(tree, "(source_file (binding name: (identifier) (string)))");
@@ -163,11 +163,11 @@ fn describe_bindings_lists_and_explains_every_binding() {
 
     // Search by keys and command name (goto-line-start is also on <home>);
     // choosing explains the binding without running it.
-    type_keys(&mut app, "gh<space>goto<ret>");
+    type_keys(&mut app, "mh<space>goto<ret>");
     assert!(app.core.panels.menu().is_none());
     assert_eq!(
         message(&app),
-        "gh in normal mode runs goto-line-start: Go to the start of the line"
+        "mh in normal mode runs goto-line-start: Go to the start of the line"
     );
     assert_eq!(text(&app), "abc\n");
 }
@@ -189,9 +189,9 @@ fn command_menu_lists_recent_commands_first() {
 #[test]
 fn word_motion_selects_word_and_trailing_space() {
     let mut app = app("hello world");
-    type_keys(&mut app, "w");
+    type_keys(&mut app, "o");
     assert_eq!(selected(&app), "hello ");
-    type_keys(&mut app, "w");
+    type_keys(&mut app, "o");
     assert_eq!(selected(&app), "world");
     type_keys(&mut app, "<a-;>");
     assert_eq!(app.core.editor.editor().selection().cursor, 6);
@@ -200,53 +200,53 @@ fn word_motion_selects_word_and_trailing_space() {
 #[test]
 fn delete_word_and_undo() {
     let mut app = app("hello world");
-    type_keys(&mut app, "wd");
+    type_keys(&mut app, "od");
     assert_eq!(text(&app), "world\n");
-    type_keys(&mut app, "u");
+    type_keys(&mut app, "z");
     assert_eq!(text(&app), "hello world\n");
-    type_keys(&mut app, "U");
+    type_keys(&mut app, "Z");
     assert_eq!(text(&app), "world\n");
 }
 
 #[test]
 fn insert_session_types_and_undoes_as_one_step() {
     let mut app = app("hello world");
-    type_keys(&mut app, "eshi<esc>");
+    type_keys(&mut app, "ishi<esc>");
     assert_eq!(text(&app), "hi world\n");
     assert_eq!(app.core.editor.editor().mode(), "normal");
-    type_keys(&mut app, "u");
+    type_keys(&mut app, "z");
     assert_eq!(text(&app), "hello world\n");
 }
 
 #[test]
 fn insert_mode_newlines_keep_indent() {
     let mut app = app("    foo");
-    type_keys(&mut app, "obar<ret>baz<esc>");
+    type_keys(&mut app, "ebar<ret>baz<esc>");
     assert_eq!(text(&app), "    foo\n    bar\n    baz\n");
 }
 
 #[test]
 fn line_selection_yank_and_paste() {
     let mut app = app("one\ntwo\nthree");
-    type_keys(&mut app, "x");
+    type_keys(&mut app, "'");
     assert_eq!(selected(&app), "one\n");
-    type_keys(&mut app, "x");
+    type_keys(&mut app, "'");
     assert_eq!(selected(&app), "one\ntwo\n");
-    type_keys(&mut app, ";xyp");
+    type_keys(&mut app, ";'yp");
     assert_eq!(text(&app), "one\ntwo\ntwo\nthree\n");
 }
 
 #[test]
 fn replace_whole_buffer_with_yanked_line() {
     let mut app = app("one\ntwo");
-    type_keys(&mut app, "xy%R");
+    type_keys(&mut app, "\'y\"R");
     assert_eq!(text(&app), "one\n");
 }
 
 #[test]
 fn vertical_motion_remembers_column() {
     let mut app = app("abcdef\nab\nabcdef");
-    type_keys(&mut app, "glj");
+    type_keys(&mut app, "mlj");
     assert_eq!(position(&app), (1, 2));
     type_keys(&mut app, "j");
     assert_eq!(position(&app), (2, 5));
@@ -261,14 +261,14 @@ fn replace_chars_waits_for_a_character() {
     assert_eq!(message(&app), "replace-chars: type a character");
     type_keys(&mut app, "x");
     assert_eq!(text(&app), "xxc\n");
-    type_keys(&mut app, "%~");
+    type_keys(&mut app, "\"~");
     assert_eq!(text(&app), "XXC\n");
 }
 
 #[test]
 fn indent_and_dedent() {
     let mut app = app("a\nb");
-    type_keys(&mut app, "xx>");
+    type_keys(&mut app, "''>");
     assert_eq!(text(&app), "    a\n    b\n");
     type_keys(&mut app, "<lt>");
     assert_eq!(text(&app), "a\nb\n");
@@ -277,7 +277,7 @@ fn indent_and_dedent() {
 #[test]
 fn prefix_shows_hint_and_unknown_key_cancels() {
     let mut app = app("abc");
-    type_keys(&mut app, "g");
+    type_keys(&mut app, "m");
     let hint = app.core.key_hint.clone().expect("a box of what can follow");
     assert_eq!(hint.title, "goto");
     let first = &hint.entries[0];
@@ -293,7 +293,7 @@ fn prefix_shows_hint_and_unknown_key_cancels() {
     let hint = app.core.key_hint.clone().unwrap();
     let mut keys: Vec<&str> = hint.entries.iter().map(|e| e.key.as_str()).collect();
     keys.sort_unstable();
-    assert_eq!(keys, ["I", "Y", "b", "e", "f", "i", "k", "l", "n", "t", "y"]);
+    assert_eq!(keys, ["I", "Y", "b", "f", "i", "k", "l", "n", "o", "t", "y"]);
     assert!(hint.entries.iter().all(|e| !e.prefix), "no longer sequences under Space");
     type_keys(&mut app, "<esc>");
     assert!(app.core.key_hint.is_none());
@@ -306,24 +306,24 @@ fn dots(app: &App) -> Vec<Selection> {
 }
 
 #[test]
-fn c_spawns_dots_below_and_edits_happen_at_every_dot() {
+fn dot_key_spawns_dots_below_and_edits_happen_at_every_dot() {
     let mut app = app("abc\ndef\nghi");
-    type_keys(&mut app, "lcc");
+    type_keys(&mut app, "l..");
     assert_eq!(
         dots(&app),
         [Selection::point(1), Selection::point(5), Selection::point(9)]
     );
-    type_keys(&mut app, "iX<esc>");
+    type_keys(&mut app, "fX<esc>");
     assert_eq!(text(&app), "aXbc\ndXef\ngXhi\n");
     // The whole multi-dot insert undoes as one step.
-    type_keys(&mut app, "u");
+    type_keys(&mut app, "z");
     assert_eq!(text(&app), "abc\ndef\nghi\n");
 }
 
 #[test]
 fn spawning_past_the_last_line_says_so() {
     let mut app = app("abc\ndef");
-    type_keys(&mut app, "cc");
+    type_keys(&mut app, "..");
     assert_eq!(dots(&app).len(), 2);
     assert_eq!(message(&app), "no line below for a new dot");
 }
@@ -331,7 +331,7 @@ fn spawning_past_the_last_line_says_so() {
 #[test]
 fn comma_removes_the_oldest_dot() {
     let mut app = app("abc\ndef\nghi");
-    type_keys(&mut app, "cc,");
+    type_keys(&mut app, "..,");
     assert_eq!(dots(&app), [Selection::point(4), Selection::point(8)]);
     type_keys(&mut app, "d");
     assert_eq!(text(&app), "abc\nef\nhi\n");
@@ -343,7 +343,7 @@ fn comma_removes_the_oldest_dot() {
 #[test]
 fn dots_grow_into_selections() {
     let mut app = app("one two\nthree four");
-    type_keys(&mut app, "cw");
+    type_keys(&mut app, ".o");
     assert_eq!(
         dots(&app),
         [
@@ -367,14 +367,14 @@ fn dots_grow_into_selections() {
 #[test]
 fn each_dot_pastes_its_own_yank() {
     let mut app = app("ab\ncd");
-    type_keys(&mut app, "cyp");
+    type_keys(&mut app, ".yp");
     assert_eq!(text(&app), "aab\nccd\n");
 }
 
 #[test]
 fn dots_that_meet_merge() {
     let mut app = app("abc\ndef");
-    type_keys(&mut app, "ck");
+    type_keys(&mut app, ".k");
     assert_eq!(dots(&app), [Selection::point(0)]);
 }
 
@@ -383,17 +383,17 @@ fn dots_that_meet_merge() {
 #[test]
 fn plugin_command_runs_from_the_menu_and_undoes_in_one_step() {
     let mut app = app("b\na\nc");
-    type_keys(&mut app, "%:sort-lines<ret>");
+    type_keys(&mut app, "\":sort-lines<ret>");
     assert!(app.core.panels.menu().is_none());
     assert_eq!(text(&app), "a\nb\nc\n");
-    type_keys(&mut app, "u");
+    type_keys(&mut app, "z");
     assert_eq!(text(&app), "b\na\nc\n");
 }
 
 #[test]
 fn plugin_key_bindings() {
     let mut app = app("two\none");
-    type_keys(&mut app, "%<a-s>");
+    type_keys(&mut app, "\"<a-s>");
     assert_eq!(text(&app), "one\ntwo\n");
     type_keys(&mut app, ":");
     let sort = menu_item(&app, "sort-lines");
@@ -405,12 +405,12 @@ fn plugin_key_bindings() {
 fn other_plugins_edits_keep_dots_in_place_and_undo_separately() {
     let mut app = app("ab\ncd\nef");
     // Dots on "c" and "e"; then text-tools duplicates the primary dot's line.
-    type_keys(&mut app, "jc:duplicate-line<ret>");
+    type_keys(&mut app, "j.:duplicate-line<ret>");
     assert_eq!(text(&app), "ab\ncd\nef\nef\n");
     // The older dot is still on "c".
     assert_eq!(dots(&app)[0], Selection::point(3));
-    type_keys(&mut app, "x");
-    type_keys(&mut app, "u");
+    type_keys(&mut app, "'");
+    type_keys(&mut app, "z");
     assert_eq!(text(&app), "ab\ncd\nef\n");
 }
 
@@ -489,7 +489,7 @@ fn run(app: &mut App, name: &str, arg: &str) {
 #[test]
 fn switching_buffers_keeps_each_ones_text_dots_and_undo() {
     let mut app = app("scratch");
-    type_keys(&mut app, "ione <esc>");
+    type_keys(&mut app, "fone <esc>");
     assert_eq!(text(&app), "one scratch\n");
 
     run(&mut app, "open-file", "Cargo.toml");
@@ -498,10 +498,10 @@ fn switching_buffers_keeps_each_ones_text_dots_and_undo() {
     // Opening a file isn't an undoable edit of the buffer it opened in, and
     // undo here doesn't reach the scratch buffer's history.
     let file = text(&app);
-    type_keys(&mut app, "u");
+    type_keys(&mut app, "z");
     assert_eq!(text(&app), file);
 
-    type_keys(&mut app, "litwo<esc>");
+    type_keys(&mut app, "lftwo<esc>");
     let edited = text(&app);
     assert!(edited.starts_with("[two"), "{edited}");
 
@@ -509,7 +509,7 @@ fn switching_buffers_keeps_each_ones_text_dots_and_undo() {
     run(&mut app, "switch-buffer", "0");
     assert_eq!(message(&app), "switched to *scratch*");
     assert_eq!(text(&app), "one scratch\n");
-    type_keys(&mut app, "u");
+    type_keys(&mut app, "z");
     assert_eq!(text(&app), "scratch\n");
 
     // Opening the file again switches to its buffer, unsaved edit and all.
@@ -517,7 +517,7 @@ fn switching_buffers_keeps_each_ones_text_dots_and_undo() {
     assert_eq!(message(&app), "switched to Cargo.toml");
     assert_eq!(text(&app), edited);
     assert_eq!(buffer_names(&app), ["*scratch*", "Cargo.toml"]);
-    type_keys(&mut app, "u");
+    type_keys(&mut app, "z");
     assert_eq!(text(&app), file, "its own undo history came back with it");
 }
 
@@ -565,19 +565,19 @@ fn hundreds_of_dots_edit_merge_and_undo_together() {
     let original: String = (0..lines).map(|i| format!("line {i}\n")).collect();
     let mut app = app(&original);
     // A dot on every line.
-    type_keys(&mut app, &"c".repeat(lines - 1));
+    type_keys(&mut app, &".".repeat(lines - 1));
     assert_eq!(app.core.editor.editor().dots().len(), lines);
 
-    type_keys(&mut app, "i> <esc>");
+    type_keys(&mut app, "f> <esc>");
     let edited = text(&app);
     assert!(edited.lines().all(|line| line.starts_with("> line ")), "{}", &edited[..60]);
 
     // Selecting every line merges all the dots into one.
-    type_keys(&mut app, "%");
+    type_keys(&mut app, "\"");
     assert_eq!(app.core.editor.editor().dots().len(), 1);
 
     // One undo step takes the whole insert back, at every dot.
-    type_keys(&mut app, "u");
+    type_keys(&mut app, "z");
     assert_eq!(text(&app), original);
 }
 
@@ -585,12 +585,12 @@ fn hundreds_of_dots_edit_merge_and_undo_together() {
 fn undo_on_a_large_buffer_restores_it_exactly() {
     let original: String = (0..20_000).map(|i| format!("{i:>8} some text on this line\n")).collect();
     let mut app = app(&original);
-    type_keys(&mut app, "geidone<esc>xd");
+    type_keys(&mut app, "mnfdone<esc>'d");
     assert_ne!(text(&app), original);
     // Motions don't make undo steps; the two edits are one each.
-    type_keys(&mut app, "jjkkuu");
+    type_keys(&mut app, "jjkkzz");
     assert_eq!(text(&app), original);
-    type_keys(&mut app, "U");
+    type_keys(&mut app, "Z");
     assert!(text(&app).ends_with("done\n"));
 }
 
@@ -739,7 +739,7 @@ fn the_markdown_preview_renders_the_buffer_and_follows_edits() {
     }
 
     // Typing in the buffer redraws the preview.
-    type_keys(&mut app, "ggllinew <esc>");
+    type_keys(&mut app, "mkllfnew <esc>");
     let (_, widgets) = only_panel(&app);
     assert!(panel_text(&widgets).starts_with("new Example"), "{}", panel_text(&widgets));
     assert!(app.core.panels.get(panel).unwrap().revision > 0);
@@ -925,14 +925,14 @@ fn changes_are_marked_in_the_gutter_and_can_be_reset() {
     // LICENSE is committed and never edited by Arrow's work.
     run(&mut app, "open-file", "LICENSE");
     let original = text(&app);
-    type_keys(&mut app, "ggOa new first line<esc>");
+    type_keys(&mut app, "mkEa new first line<esc>");
     let signed = |app: &App| app.core.editor.editor().decorations().has_signs();
     assert!(deliver_until(&mut app, signed), "the added line gets a sign");
     let looks = app.core.editor.editor().decorations().line_looks(app.core.editor.editor().rope());
     assert_eq!(looks[&0].sign.as_ref().map(|s| s.text.as_str()), Some("+"));
 
-    // Space g r puts it back as it's staged.
-    type_keys(&mut app, "gg:git-reset-hunk<ret>");
+    // git-reset-hunk puts it back as it's staged.
+    type_keys(&mut app, "mk:git-reset-hunk<ret>");
     assert_eq!(text(&app), original);
     assert!(deliver_until(&mut app, |app| !signed(app)), "and the sign goes");
 }
@@ -945,7 +945,7 @@ fn files_reload_from_disk_unless_changed_in_the_editor() {
     std::fs::write(&b, "two\n").unwrap();
     let mut app = app("");
     run(&mut app, "open-file", &b);
-    type_keys(&mut app, "iedited <esc>");
+    type_keys(&mut app, "fedited <esc>");
     run(&mut app, "open-file", &a);
     // Both change on disk (a formatter, a git checkout…).
     std::fs::write(&a, "ONE\n").unwrap();
@@ -1010,7 +1010,7 @@ fn keys(keys: &str) -> Vec<KeyPress> {
 fn keys_after_a_terminal_request_are_handed_back_to_the_window() {
     let mut app = app("");
     // Ctrl-t works in insert mode too; what follows it is for the shell.
-    let rest = block_on(app.press_all(keys("iab<c-t>ls<ret>")));
+    let rest = block_on(app.press_all(keys("fab<c-t>ls<ret>")));
     assert_eq!(rest, keys("ls<ret>"));
     assert_eq!(app.terminal_request, Some(TerminalRequest::Focus));
     assert_eq!(text(&app), "ab\n");
@@ -1061,7 +1061,7 @@ fn writing_saves_the_buffer_to_its_file() {
     run(&mut app, "open-file", &path);
     assert!(!modified(&app), "a freshly opened file has no unsaved changes");
 
-    type_keys(&mut app, "isecond <esc>");
+    type_keys(&mut app, "fsecond <esc>");
     assert!(modified(&app));
     let listed = app.core.buffers().into_iter().find(|b| b.name == path).unwrap();
     assert!(listed.modified);
@@ -1074,7 +1074,7 @@ fn writing_saves_the_buffer_to_its_file() {
     assert_eq!(left.len(), 1, "no temporary file is left behind");
 
     // Undoing past the save makes it differ from the file again.
-    type_keys(&mut app, "u");
+    type_keys(&mut app, "z");
     assert!(modified(&app));
 }
 
@@ -1101,7 +1101,7 @@ fn writing_needs_a_file_inside_the_working_directory() {
 fn buffers_with_unsaved_changes_need_discarding_to_close() {
     let mut app = app("scratch");
     run(&mut app, "open-file", "Cargo.toml");
-    type_keys(&mut app, "ix<esc>");
+    type_keys(&mut app, "fx<esc>");
     type_keys(&mut app, "<space>k");
     assert!(message(&app).contains("unsaved changes"), "{}", message(&app));
     assert_eq!(buffer_names(&app), ["*scratch*", "Cargo.toml"]);
@@ -1124,7 +1124,7 @@ fn each_buffer_keeps_its_own_highlighting() {
     run(&mut app, "switch-buffer", &demo.to_string());
     assert!(app.core.editor.highlighter().is_some());
     // Edits after switching back still update the same buffer's tree.
-    type_keys(&mut app, "%dilet z = 0;<esc>");
+    type_keys(&mut app, "\"dflet z = 0;<esc>");
     let tree = app.syntax.as_ref().unwrap().tree(demo).unwrap().root_node().to_sexp();
     assert_eq!(tree, "(source_file (binding name: (identifier) (number)))");
 }
@@ -1170,7 +1170,7 @@ fn markdown_buffers_are_previewed_inline() {
     assert!(lines.values().any(|look| look.code_background), "the code block is shaded");
 
     // Typing keeps them up to date: a new heading at the top.
-    type_keys(&mut app, "gkO## More<esc>");
+    type_keys(&mut app, "mkE## More<esc>");
     let editor = app.core.editor.editor();
     assert_eq!(editor.decorations().line_looks(editor.rope())[&0].scale, 1.4);
 
@@ -1188,7 +1188,7 @@ fn conceal_follows_each_languages_query() {
     assert_eq!(lets, 2, "{:?}", concealed(&app));
 
     // A new binding, made by typing: queried again from the new tree.
-    type_keys(&mut app, "gjolet arrow = 1;<esc>");
+    type_keys(&mut app, "mjelet arrow = 1;<esc>");
     let hidden = concealed(&app);
     assert!(hidden.contains(&("arrow".to_string(), "→".to_string())), "{hidden:?}");
     let editor = app.core.editor.editor();
@@ -1213,18 +1213,18 @@ fn the_claude_panel_is_driven_from_the_keyboard() {
     assert_eq!(message(&app), "claude: nothing sent yet");
     type_keys(&mut app, "y");
     assert_eq!(message(&app), "claude: nothing is waiting for you");
-    type_keys(&mut app, "e");
+    type_keys(&mut app, "o");
     assert_eq!(message(&app), "claude: no edit is waiting");
-    // Auto mode is the default, and m switches to asking first and back.
+    // Auto mode is the default, and t switches to asking first and back.
     let mode_line = |app: &App| {
         let text = panel_text(&only_panel(app).1);
         text.lines().find(|line| line.starts_with("Auto mode") || line.starts_with("Asking first")).unwrap().to_string()
     };
     assert!(mode_line(&app).starts_with("Auto mode"), "{}", mode_line(&app));
-    type_keys(&mut app, "m");
+    type_keys(&mut app, "t");
     assert_eq!(message(&app), "claude: asking first");
     assert!(mode_line(&app).starts_with("Asking first"), "{}", mode_line(&app));
-    type_keys(&mut app, "m");
+    type_keys(&mut app, "t");
     assert_eq!(message(&app), "claude: auto mode");
     // Esc gives the editor the keys back; Space I hides and shows it.
     type_keys(&mut app, "<esc>");
@@ -1291,7 +1291,7 @@ fn rust_analyzer_works_through_the_lsp_plugin() {
 
     // A type error, typed (not saved): marked in the gutter, its message
     // after the line.
-    type_keys(&mut app, "o    let wrong: u32 = \"text\";<esc>");
+    type_keys(&mut app, "e    let wrong: u32 = \"text\";<esc>");
     let marked = |app: &App| {
         let editor = app.core.editor.editor();
         let looks = editor.decorations().line_looks(editor.rope());
@@ -1300,7 +1300,7 @@ fn rust_analyzer_works_through_the_lsp_plugin() {
     assert!(wait_long(&mut app, 120, marked), "no diagnostic: {}", message(&app));
 
     // Completion: the menu, filtered by what's typed; choosing inserts.
-    type_keys(&mut app, "o    std::env::var_o");
+    type_keys(&mut app, "e    std::env::var_o");
     run(&mut app, "lsp-complete", "");
     assert!(deliver_until(&mut app, |app| app.core.panels.menu().is_some()), "{}", message(&app));
     let offered: Vec<String> = menu_items(&app).iter().map(|i| i.label.clone()).collect();
@@ -1324,7 +1324,7 @@ fn new_file_creates_the_file_and_its_folders_and_opens_it() {
     assert!(!modified(&app));
 
     // An existing file is opened, never replaced.
-    type_keys(&mut app, "ihello<esc><c-s>");
+    type_keys(&mut app, "fhello<esc><c-s>");
     run(&mut app, "close-buffer", "");
     run(&mut app, "new-file", &path);
     assert_eq!(text(&app), "hello\n");
@@ -1374,7 +1374,7 @@ fn git_add_refuses_what_it_cant_stage_as_shown() {
     assert_eq!(message(&app), "*scratch* isn't a file");
     // Unsaved edits wouldn't be in what git stages, so it says to write first.
     run(&mut app, "open-file", "Cargo.toml");
-    type_keys(&mut app, "ix<esc>");
+    type_keys(&mut app, "fx<esc>");
     run(&mut app, "git-add", "");
     assert!(message(&app).contains("unsaved changes"), "{}", message(&app));
 }
@@ -1399,7 +1399,7 @@ fn code_lens_shrinks_all_but_the_outline_and_the_cursor_line() {
     type_keys(&mut app, "j");
     assert_eq!(scales(&app), [1.0, 1.0, 1.0, 0.15, 1.0]);
     // Edits keep it in step: a new indented line shrinks too.
-    type_keys(&mut app, "o    more<esc>");
+    type_keys(&mut app, "e    more<esc>");
     assert_eq!(scales(&app), [1.0, 0.15, 1.0, 1.0, 0.15, 1.0]);
     // Again to zoom back in.
     type_keys(&mut app, "<c-e>");
@@ -1473,31 +1473,31 @@ fn ast_mode_has_every_tree_sitter_selection() {
     // L grows over the next node beside it, H over the one before.
     type_keys(&mut app, "L");
     assert_eq!(selected(&app), "let b = 2; let c = 3;");
-    // gl and gh: the last and first of them, even from a grown selection.
-    type_keys(&mut app, "gl");
+    // ml and mh: the last and first of them, even from a grown selection.
+    type_keys(&mut app, "ml");
     assert_eq!(selected(&app), "let e = 5;");
     type_keys(&mut app, "H");
     assert_eq!(all(&app), ["let c = 3; let e = 5;"]);
-    type_keys(&mut app, "gh");
+    type_keys(&mut app, "mh");
     assert_eq!(selected(&app), "let b = 2;");
-    // S: a dot on every sibling.
-    type_keys(&mut app, "S");
+    // K: a dot on every sibling.
+    type_keys(&mut app, "K");
     assert_eq!(all(&app), ["let b = 2;", "let c = 3;", "let e = 5;"]);
 
-    // gk: the top-level item, then J: a dot on each of its children.
+    // mk: the top-level item, then J: a dot on each of its children.
     at(&mut app, 17);
-    type_keys(&mut app, "gk");
+    type_keys(&mut app, "mk");
     assert_eq!(selected(&app), "{ let b = 2; let c = 3; let e = 5; }");
     type_keys(&mut app, "J");
     assert_eq!(all(&app), ["let b = 2;", "let c = 3;", "let e = 5;"]);
 
-    // Text objects, from textobjects.scm: i and a then a letter.
+    // Text objects, from textobjects.scm: i (inside) and o (all of it) then a letter.
     at(&mut app, 28);
     type_keys(&mut app, "ia");
     assert_eq!(selected(&app), "c");
-    type_keys(&mut app, "aa");
+    type_keys(&mut app, "oa");
     assert_eq!(selected(&app), "let c = 3;");
-    type_keys(&mut app, "af");
+    type_keys(&mut app, "of");
     assert_eq!(selected(&app), "{ let b = 2; let c = 3; let e = 5; }");
     // ] and [ then a letter: the next and previous whole one.
     type_keys(&mut app, "]f");

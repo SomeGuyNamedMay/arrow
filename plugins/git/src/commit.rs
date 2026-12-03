@@ -32,7 +32,7 @@ pub struct Commit {
 
 pub fn define_mode() {
     reg::define_mode(MODE, None);
-    for (keys, command) in [("a", "git-commit-amend"), ("d", "git-commit-draft"), ("i", "git-commit-focus"), ("<ret>", "git-commit-focus")] {
+    for (keys, command) in [("a", "git-commit-amend"), ("d", "git-commit-draft"), ("f", "git-commit-focus"), ("<ret>", "git-commit-focus")] {
         let _ = reg::bind_key(MODE, keys, command);
     }
 }
@@ -109,7 +109,7 @@ fn content(g: &Git) -> PanelContent {
         ("Esc", "leave the box"),
         ("a", if g.commit.amend { "new commit instead" } else { "amend" }),
         ("d", "draft with Claude"),
-        ("i", "type"),
+        ("f", "type"),
         ("q", "close"),
     ];
     let mut hints = Vec::new();

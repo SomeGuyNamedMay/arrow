@@ -18,7 +18,7 @@
 //!   Code runs with `--permission-mode auto`, so it only asks about what its
 //!   own checks don't judge safe.
 //!
-//! `m` in the panel (`:claude-mode`) switches between auto mode and asking
+//! `t` in the panel (`:claude-mode`) switches between auto mode and asking
 //! first. Claude Code restarts in the new mode with the next message (after
 //! the current reply), carrying on the same conversation.
 //!
@@ -36,12 +36,12 @@
 //! | `Space I` | show or hide the panel |
 //! | `Space y` / `Space n` | accept / reject what Claude is waiting on |
 //! | `Space Y` | accept everything waiting |
-//! | `Space e` | go to the proposed edit |
+//! | `Space o` | go to the proposed edit |
 //!
 //! In the prompt box, Enter starts a new line, `Ctrl-Enter` sends and `Esc`
-//! leaves the box. The panel then has the keys: `i`, `a` or Enter to type
-//! again, `y` `n` `Y` `e` as above, `c` (or `Ctrl-c`) to stop a reply, `r` to
-//! send the last message again, `N` for a new conversation, `m` to switch
+//! leaves the box. The panel then has the keys: `f`, `a` or Enter to type
+//! again, `y` `n` `Y` `o` as above, `c` (or `Ctrl-c`) to stop a reply, `r` to
+//! send the last message again, `N` for a new conversation, `t` to switch
 //! between auto mode and asking first; and Arrow's own
 //! panel keys: `j`/`k` to scroll, `q` to close, `Esc` back to the editor.
 //!
@@ -214,19 +214,20 @@ impl Guest for Claude {
             ("normal", "<space>y", "claude-accept"),
             ("normal", "<space>n", "claude-reject"),
             ("normal", "<space>Y", "claude-accept-all"),
-            ("normal", "<space>e", "claude-goto"),
-            (PANEL_MODE, "i", "claude"),
+            ("normal", "<space>o", "claude-goto"),
+            // Typing is a change of mode, so on the left hand, as in the editor.
+            (PANEL_MODE, "f", "claude"),
             (PANEL_MODE, "a", "claude"),
             (PANEL_MODE, "<ret>", "claude"),
             (PANEL_MODE, "y", "claude-accept"),
             (PANEL_MODE, "n", "claude-reject"),
             (PANEL_MODE, "Y", "claude-accept-all"),
-            (PANEL_MODE, "e", "claude-goto"),
+            (PANEL_MODE, "o", "claude-goto"),
             (PANEL_MODE, "c", "claude-cancel"),
             (PANEL_MODE, "<c-c>", "claude-cancel"),
             (PANEL_MODE, "r", "claude-retry"),
             (PANEL_MODE, "N", "claude-new"),
-            (PANEL_MODE, "m", "claude-mode"),
+            (PANEL_MODE, "t", "claude-mode"),
         ];
         for (mode, keys, command) in bindings {
             if let Err(error) = reg::bind_key(mode, keys, command) {

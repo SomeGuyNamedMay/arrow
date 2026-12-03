@@ -280,7 +280,7 @@ fn apply(state: &mut State, id: Value, edit: EditArgs, buffer: u32) {
         return;
     }
     highlight(start, new_len);
-    ed::message("Claude proposes an edit: Space y accepts, Space n rejects, Space e shows it");
+    ed::message("Claude proposes an edit: Space y accepts, Space n rejects, Space o shows it");
     state.pending.push_back(Pending::Edit(proposal));
 }
 

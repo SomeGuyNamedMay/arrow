@@ -22,14 +22,17 @@ use crate::terminal::{self, Panel, Started, TerminalConfig};
 const WELCOME: &str = "\
 Welcome to Arrow, a Kakoune-style editor.
 
-Editing happens at dots: cursors that are also selections. c adds a dot on the
+Editing happens at dots: cursors that are also selections. . adds a dot on the
 line below the newest one, and , removes the oldest. Every command below acts at
 every dot.
 
-Normal mode: h j k l move, w b e select words, x selects a line, % selects all.
-Uppercase (H J K L W B E) extends a dot instead of moving it.
-d deletes, s changes, y yanks, p pastes, u undoes, U redoes.
-i or a enters insert mode, and Esc returns to normal mode.
+The keyboard is split by job: your right hand selects, your left changes mode.
+Right: h j k l move, u i o select words (back, end, next), ' selects a line,
+\" selects all, m starts a goto (mh line start, mk top...). Uppercase (H J K L
+U I O) extends a dot instead of moving it.
+Left: f or a enters insert mode (F A at the line's ends, e E on a new line),
+s changes, v enters ast mode, and Esc returns to normal mode.
+d deletes, y yanks, p pastes, z undoes, Z redoes.
 
 Press : or Alt-x for the command menu. Type to filter, arrows or Ctrl-n/p to
 choose, Tab to complete, Enter to run, Esc to close.

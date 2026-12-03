@@ -1,8 +1,11 @@
 //! Arrow's core plugin: Kakoune-style modes, editing commands and key bindings.
 //!
 //! Editing works through dots: cursors that are also selections. Most commands run
-//! once at every dot. `c` spawns a new dot on the line below the newest one and
+//! once at every dot. `.` spawns a new dot on the line below the newest one and
 //! `,` removes the oldest.
+//!
+//! The keys are split by hand (see [`NORMAL_BINDINGS`]): selecting on the
+//! right, changing mode on the left.
 //!
 //! The editor only stores text and dots, so all behaviour lives here: moving and
 //! resizing dots, shifting every dot when the text changes ([`edit`]), merging
@@ -63,9 +66,9 @@ impl Guest for Core {
                 }
             }
         }
-        let _ = reg::name_prefix("normal", "g", "goto");
-        let _ = reg::name_prefix("normal", "G", "extend to");
-        let _ = reg::name_prefix("ast", "g", "go to node");
+        let _ = reg::name_prefix("normal", "m", "goto");
+        let _ = reg::name_prefix("normal", "M", "extend to");
+        let _ = reg::name_prefix("ast", "m", "go to node");
     }
 
     fn run_command(name: String, arg: Option<String>) {
@@ -499,13 +502,19 @@ const COMMANDS: &[Command] = &[
     }),
 ];
 
+/// Normal mode's keys. The keyboard is split by job (QWERTY, down the
+/// middle): everything that selects is on the right hand (h j k l, the
+/// arrows, u i o for words, ' " for lines and all, m for goto, ; , . for
+/// dots), and everything that changes mode is on the left (f a e s for
+/// insert, v for ast mode, Esc back). Editing keys sit where they fit.
 const NORMAL_BINDINGS: &[(&str, &str)] = &[
     // The command menu is part of the app; the key that opens it is ours.
     (":", "command-menu"),
     ("<a-x>", "command-menu"),
     ("?", "describe-bindings"),
-    // Dots
-    ("c", "spawn-dot"),
+    // ----- Right hand: selection -----
+    // Dots: . adds one, , removes the oldest.
+    (".", "spawn-dot"),
     (",", "remove-oldest-dot"),
     // Movement
     ("h", "move-left"),
@@ -528,48 +537,50 @@ const NORMAL_BINDINGS: &[(&str, &str)] = &[
     ("<end>", "goto-line-end"),
     ("<s-home>", "extend-to-line-start"),
     ("<s-end>", "extend-to-line-end"),
-    // Words
-    ("w", "select-next-word"),
-    ("e", "select-word-end"),
-    ("b", "select-previous-word"),
-    ("W", "extend-next-word"),
-    ("E", "extend-word-end"),
-    ("B", "extend-previous-word"),
-    ("<a-w>", "select-next-big-word"),
-    ("<a-e>", "select-big-word-end"),
-    ("<a-b>", "select-previous-big-word"),
-    ("<a-W>", "extend-next-big-word"),
-    ("<a-E>", "extend-big-word-end"),
-    ("<a-B>", "extend-previous-big-word"),
-    // Selections
-    ("x", "select-line"),
-    ("%", "select-all"),
+    // Words, left to right along the top row: back, to the end, forward.
+    ("u", "select-previous-word"),
+    ("i", "select-word-end"),
+    ("o", "select-next-word"),
+    ("U", "extend-previous-word"),
+    ("I", "extend-word-end"),
+    ("O", "extend-next-word"),
+    ("<a-u>", "select-previous-big-word"),
+    ("<a-i>", "select-big-word-end"),
+    ("<a-o>", "select-next-big-word"),
+    ("<a-U>", "extend-previous-big-word"),
+    ("<a-I>", "extend-big-word-end"),
+    ("<a-O>", "extend-next-big-word"),
+    // Lines, and everything
+    ("'", "select-line"),
+    ("\"", "select-all"),
     (";", "collapse-selection"),
     ("<a-;>", "flip-selection"),
-    // Goto
-    ("gh", "goto-line-start"),
-    ("gl", "goto-line-end"),
-    ("gi", "goto-first-non-blank"),
-    ("gg", "goto-buffer-start"),
-    ("gk", "goto-buffer-start"),
-    ("gj", "goto-last-line"),
-    ("ge", "goto-buffer-end"),
-    ("Gh", "extend-to-line-start"),
-    ("Gl", "extend-to-line-end"),
-    ("Gi", "extend-to-first-non-blank"),
-    ("Gg", "extend-to-buffer-start"),
-    ("Gk", "extend-to-buffer-start"),
-    ("Gj", "extend-to-last-line"),
-    ("Ge", "extend-to-buffer-end"),
-    // Insert mode
-    ("i", "insert-before"),
+    // Goto (m, "move to"), and extend to (M)
+    ("mh", "goto-line-start"),
+    ("ml", "goto-line-end"),
+    ("mi", "goto-first-non-blank"),
+    ("mk", "goto-buffer-start"),
+    ("mj", "goto-last-line"),
+    ("mn", "goto-buffer-end"),
+    ("Mh", "extend-to-line-start"),
+    ("Ml", "extend-to-line-end"),
+    ("Mi", "extend-to-first-non-blank"),
+    ("Mk", "extend-to-buffer-start"),
+    ("Mj", "extend-to-last-line"),
+    ("Mn", "extend-to-buffer-end"),
+    // ----- Left hand: changing mode -----
+    // Insert: f before ("front"), a after; uppercase for the line's ends.
+    ("f", "insert-before"),
     ("a", "insert-after"),
-    ("I", "insert-at-line-start"),
+    ("F", "insert-at-line-start"),
     ("A", "insert-at-line-end"),
-    ("o", "open-line-below"),
-    ("O", "open-line-above"),
+    // e "enters" a new line below, E above.
+    ("e", "open-line-below"),
+    ("E", "open-line-above"),
     ("s", "change-selection"),
-    // Editing
+    // Syntax tree nodes are selected in ast mode.
+    ("v", "ast-mode"),
+    // ----- Editing -----
     ("d", "delete-selection"),
     ("<a-d>", "delete-selection-no-yank"),
     ("y", "yank"),
@@ -582,8 +593,8 @@ const NORMAL_BINDINGS: &[(&str, &str)] = &[
     ("<a-`>", "swap-case"),
     (">", "indent"),
     ("<lt>", "dedent"),
-    ("u", "undo"),
-    ("U", "redo"),
+    ("z", "undo"),
+    ("Z", "redo"),
     // The host's own commands: plugins can bind them, but only the host writes
     // files or runs the terminal.
     ("<c-s>", "write"),
@@ -591,15 +602,15 @@ const NORMAL_BINDINGS: &[(&str, &str)] = &[
     ("<a-t>", "terminal-toggle"),
     ("<space>t", "terminal"),
     ("<c-w>", "panel-focus"),
-    // Syntax tree nodes are selected in ast mode.
-    ("v", "ast-mode"),
 ];
 
-/// Ast mode: the tree in place of lines and characters. h j k l move as the
-/// tree is drawn: k out to the parent, j in to the first child, h and l to
-/// the siblings either side. The rest act on what's selected, as in normal
-/// mode, without leaving.
+/// Ast mode: the tree in place of lines and characters. As in normal mode,
+/// selecting is on the right hand and leaving on the left. h j k l move as
+/// the tree is drawn: k out to the parent, j in to the first child, h and l
+/// to the siblings either side. The editing keys act on what's selected, as
+/// in normal mode, without leaving.
 const AST_BINDINGS: &[(&str, &str)] = &[
+    // ----- Right hand: selection -----
     ("k", "ast-parent"),
     ("j", "ast-child"),
     ("h", "ast-previous"),
@@ -613,26 +624,29 @@ const AST_BINDINGS: &[(&str, &str)] = &[
     ("L", "ast-extend-next"),
     ("<s-left>", "ast-extend-previous"),
     ("<s-right>", "ast-extend-next"),
-    // A dot per node: every child, every sibling.
+    // A dot per node: J every child (down), K every sibling (this level).
     ("J", "ast-select-children"),
-    ("S", "ast-select-siblings"),
-    ("gh", "ast-first-sibling"),
-    ("gl", "ast-last-sibling"),
-    ("gk", "ast-top-level"),
+    ("K", "ast-select-siblings"),
+    ("mh", "ast-first-sibling"),
+    ("ml", "ast-last-sibling"),
+    ("mk", "ast-top-level"),
     // Text objects, from queries/<language>/textobjects.scm: then a letter.
+    // i inside, o all of it ("outside").
     ("i", "ast-inside"),
-    ("a", "ast-around"),
+    ("o", "ast-around"),
     ("]", "ast-next-object"),
     ("[", "ast-previous-object"),
+    // ----- Left hand: changing mode -----
     ("<esc>", "ast-done"),
     ("v", "ast-done"),
+    ("s", "change-selection"),
+    // ----- Editing -----
     ("d", "delete-selection"),
     ("y", "yank"),
-    ("s", "change-selection"),
     ("p", "paste-after"),
     ("R", "replace-with-yank"),
-    ("u", "undo"),
-    ("U", "redo"),
+    ("z", "undo"),
+    ("Z", "redo"),
     (":", "command-menu"),
 ];
 
